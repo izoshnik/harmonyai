@@ -117,6 +117,112 @@
     return lines.join('\n');
   }
 
+  async function waitForConnection(job, access, action, args, view) {
+    const publish = action === 'funpay.publish';
+    const delivery = publish && (args.stock || args.stockFile || args.autoDelivery);
+    const server = action.startsWith('funpay.automation.') || args.serverDelivery || args.reuseStock;
+    const operation = {
+      'funpay.publish': 'публикация товара', 'funpay.edit': 'редактирование предложения',
+      'funpay.stock': 'пополнение запаса', 'funpay.delete': 'удаление предложения',
+      'funpay.automation.rule': 'настройка автоответа', 'funpay.automation.online': 'изменение режима онлайна'
+    }[action];
+    let seller;
+    const inspect = async () => {
+      check(job);
+      const state = await access.readiness();
+      check(job);
+      if (seller && seller !== state.localSeller) throw Error('Профиль FunPay изменился. Запусти запрос заново.');
+      seller = state.localSeller;
+      if (server && !state.available) throw Error('Администратор ещё не настроил серверную автоматизацию FunPay.');
+      if (delivery && state.available && !/встроенн|штатн|без сервера/iu.test(job.task)) args.serverDelivery = true;
+      if (!seller && !(action.startsWith('funpay.automation.') && state.enabled)) return 'connect';
+      if (state.mismatch || ((server || args.serverDelivery) && !state.enabled)) return 'enable';
+      if (delivery && state.enabled && !state.ready) return 'poll';
+      return '';
+    };
+    return waitForPlugin(job, view, 'funpay', operation, inspect, () => ({ seller }));
+  }
+
+  async function waitForPlugin(job, view, id, operation, inspect, result) {
+    const name = names[id];
+    let seq = 0;
+    const describe = async (facts, fallback) => {
+      const notice = await model(job, 'chat.response', {
+        mode: 'notice', task: operation, evidence: facts
+      }).catch(() => null);
+      return safe(notice?.text || fallback, 300);
+    };
+    let phase = await inspect();
+    if (!phase) return result();
+    const messages = {
+      connect: 'Подключи ' + name + ' в настройках. Как только подключишь, продолжу в этом чате.',
+      enable: 'Включи серверную автоматизацию в настройках FunPay. Продолжу здесь после включения.',
+      poll: 'Жду успешной проверки продавца сервером. После проверки вернусь к запросу.'
+    };
+    const line = element('p', 'stp-row-desc');
+    line.setAttribute('role', 'status');
+    const controls = element('div', 'hm-plugin-actions');
+    const show = () => {
+      const version = ++seq;
+      view.set(name + ' · ' + operation);
+      line.textContent = '';
+      describe(messages[phase], messages[phase]).then(text => {
+        if (version === seq) line.textContent = text;
+      });
+    };
+    const proceed = await new Promise((resolve, reject) => {
+      let done = false, checking = false, again = false;
+      const deadline = Date.now() + 10 * 60000;
+      const finish = (ok, error) => {
+        if (done) return;
+        done = true;
+        seq++;
+        clearInterval(timer);
+        window.removeEventListener('hm:plugin-change', changed);
+        view.slot.replaceChildren();
+        if (error) reject(error); else resolve(ok);
+      };
+      async function refresh() {
+        if (done) return;
+        if (checking) { again = true; return; }
+        checking = true;
+        try {
+          const next = await inspect();
+          if (done) return;
+          if (!next) return finish(true);
+          if (next !== phase) { phase = next; show(); }
+        } catch (e) { finish(false, e); }
+        finally {
+          checking = false;
+          if (again && !done) { again = false; refresh(); }
+        }
+      }
+      const changed = event => {
+        if (event.detail?.user === job.user && event.detail.plugin === id) refresh();
+      };
+      let nextCheck = Date.now() + 12000;
+      const timer = setInterval(() => {
+        if (job.user !== curUser?.id || job.history !== chatHistory || Date.now() >= deadline) return finish(false);
+        if (Date.now() >= nextCheck) { nextCheck = Date.now() + 12000; refresh(); }
+      }, 1000);
+      window.addEventListener('hm:plugin-change', changed);
+      controls.append(button('Настройки ' + name, () => {
+        openSettings();
+        window.HmPlugins.detail(id);
+      }, true), button('Отмена', () => finish(false)));
+      view.slot.replaceChildren(line, controls);
+      show();
+      scrollChat();
+    });
+    if (!proceed) return null;
+    check(job);
+    const text = await describe('Подключение ' + name + ' готово. Возвращаюсь к запросу.',
+      name + ' · ' + operation + ' — можно продолжить.');
+    check(job);
+    toast(text);
+    return result();
+  }
+
   async function funpayStep(job, access, action, args, view) {
     const addStock = action === 'funpay.stock';
     const publish = action === 'funpay.publish';
@@ -124,7 +230,13 @@
     if (publish && !/^[1-9]\d{0,11}$/.test(args.node || '')) throw Error('Сначала укажи, в каком разделе FunPay опубликовать предложение.');
     if (secret.test(args.title || '') || secret.test(args.description || '')) throw Error('В открытых полях товара обнаружены данные, похожие на токен.');
     check(job);
+    let expectedSeller;
     if (write.has(action)) {
+      if (access.readiness) {
+        const ready = await waitForConnection(job, access, action, args, view);
+        if (!ready) return null;
+        expectedSeller = ready.seller;
+      }
       const label = {
         'funpay.publish': 'Опубликовать товар на FunPay?',
         'funpay.edit': 'Изменить лот №' + args.offer + '?',
@@ -146,6 +258,7 @@
       }
       const inventory = args.stockFile === true ? {} : null;
       const preview = [
+        expectedSeller && 'Профиль FunPay №' + expectedSeller,
         args.node && 'Раздел · ' + (args.categoryLabel || args.node), args.title, args.description,
         args.price && 'Цена · ' + args.price, args.amount && 'Количество · ' + args.amount,
         args.stock && 'Автовыдача · ' + (args.reuseStock ? 'один материал для всех' :
@@ -165,7 +278,7 @@
       }
     }
     view.cycle(publish && args.stock ? ['Открываю раздел FunPay…', 'Публикую товар с автовыдачей…', 'Проверяю результат FunPay…'] : progress[action]);
-    const data = await access.invoke(action, args);
+    const data = await access.invoke(action, args, expectedSeller);
     check(job);
     if (action === 'funpay.automation.rule') {
       const rules = { message: 'Автоответ на сообщения', confirmed: 'Сообщение после подтверждения', review: 'Публичный ответ на отзыв' };
@@ -246,7 +359,21 @@
   async function execute(job, step, entries, view) {
     const { action } = step, args = { ...step.args };
     const id = action.split('.')[0];
-    const access = await window.HmPlugins.chatAccess(id, write.has(action));
+    let access;
+    const inspect = async () => {
+      check(job);
+      try {
+        access = await window.HmPlugins.chatAccess(id, write.has(action));
+        return '';
+      } catch (error) {
+        if (error.pluginId === id) return 'connect';
+        throw error;
+      }
+    };
+    if (await inspect()) {
+      const connected = await waitForPlugin(job, view, id, progress[action][0], inspect, () => true);
+      if (!connected) return null;
+    }
     check(job);
     if (id === 'funpay') return funpayStep(job, access, action, args, view);
     if (!write.has(action) || id === 'telegram') view.cycle(progress[action]);

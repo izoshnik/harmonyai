@@ -9,24 +9,28 @@ const user = content => ({ role: 'user', content });
 const bot = (content, funpayReply) => ({ role: 'assistant', content, funpayReply });
 const offerLink = 'https://funpay.com/lots/offer?id=481681';
 
-function browser(history, publishError, plan, approve = true) {
+function browser(history, publishError, plan, approve = true, readiness) {
   const requests = [];
   const actions = [];
   const results = [];
   const writes = [];
-  const window = { HmPlugins: { containsFunPayKey: async () => false, chatAccess: async () => ({ invoke: async (action, args) => {
+  const notices = [];
+  const window = Object.assign(new EventTarget(), { HmPlugins: { containsFunPayKey: async () => false, chatAccess: async () => ({ readiness, invoke: async (action, args) => {
     writes.push(args);
     actions.push(action);
     if (publishError) throw publishError;
     return { offer: '481681', node: '3400', added: 1 };
-  } }) } };
+  } }) } });
   vm.runInNewContext(script, {
     setInterval, clearInterval, TextDecoder, scrollChat() {},
-    document: { createElement: () => ({ children: [], append(...items) { this.children.push(...items); }, remove() {} }) },
-    window, chatHistory: history, curUser: { id: 'owner' }, toast: assert.fail,
+    document: { createElement: () => ({ children: [], setAttribute() {}, append(...items) { this.children.push(...items); }, remove() {} }) },
+    window, chatHistory: history, curUser: { id: 'owner' }, toast: text => notices.push(text),
     hmTmUserTurn: content => history.push(user(content)),
     hmPlugin: () => ({ cycle() {}, set() {}, slot: {
-      replaceChildren(card) { card.children.at(-1).children[approve ? 0 : 1].onclick(); }
+      replaceChildren(card, controls) {
+        if (controls && !approve) controls.children.at(-1).onclick();
+        if (card && !controls) card.children.at(-1).children[approve ? 0 : 1].onclick();
+      }
     }, finish(content, options) {
       results.push({ content, options });
       history.push(bot(content, options.funpayReply ? { outcome: options.funpayOutcome, link: options.link } : undefined));
@@ -34,13 +38,45 @@ function browser(history, publishError, plan, approve = true) {
     hmUtil: async (op, { body }) => {
       assert.equal(op, 'plugins');
       requests.push(body);
+      if (body.mode === 'notice') return { text: 'Уведомление ' + requests.length };
       return body.action === 'chat.plan'
         ? plan || { question: '', steps: [{ action: 'funpay.publish', args: { node: '3400', stock: 'demo' } }] }
         : { text: 'Предложение опубликовано.' };
     }
   });
-  return { route: window.HmChatPlugins.route, requests, actions, results, writes };
+  return { route: window.HmChatPlugins.route, requests, actions, results, writes, notices, window };
 }
+
+test('waiting for automation resumes the same plan once on a matching settings event', async () => {
+  let enabled = false;
+  const readiness = async () => ({ available: true, localSeller: '8', enabled, ready: enabled });
+  const app = browser([], null, undefined, true, readiness);
+  const pending = app.route(original);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.writes.length, 0);
+  const signal = user => app.window.dispatchEvent(new CustomEvent('hm:plugin-change', { detail: { user, plugin: 'funpay' } }));
+  enabled = true;
+  signal('other');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.writes.length, 0);
+  signal('owner');
+  signal('owner');
+  await pending;
+  assert.deepEqual(app.actions, ['funpay.publish']);
+  assert.equal(app.writes[0].stock, 'demo');
+  assert.equal(app.requests.filter(r => r.action === 'chat.plan').length, 1);
+  const notices = app.requests.filter(r => r.mode === 'notice');
+  assert.equal(notices.length, 2);
+  assert.doesNotMatch(JSON.stringify(notices), /demo/);
+  assert.equal(app.notices.length, 1);
+});
+
+test('cancelling while waiting never invokes the plugin', async () => {
+  const app = browser([], null, undefined, false, async () => ({ available:true, enabled:false }));
+  await app.route(original);
+  assert.deepEqual(app.actions, []);
+  assert.match(app.results[0].content, /отменено/);
+});
 
 test('private TXT travels only to the confirmed stock action and duplicate files are refused', async () => {
   const plan = {steps:[{action:'funpay.stock',args:{offer:'123',stockFile:true}}]};

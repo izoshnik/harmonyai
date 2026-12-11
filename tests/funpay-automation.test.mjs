@@ -6,6 +6,55 @@ import { manageAutomation } from '../lib/funpay-automation.js';
 
 const owner = 'bb29ede0-8c36-4c4b-8cad-efbedca35d58';
 
+test('one seller has a single automation owner even with two verified sessions and a concurrent enable', async t => {
+  for (const [k,v] of Object.entries({ FUNPAY_AUTOMATION_KEY:'3'.repeat(64), FUNPAY_WORKER_SECRET:'4'.repeat(64),
+    SUPABASE_URL:'https://supabase.invalid', SUPABASE_SERVICE_ROLE_KEY:'test' })) {
+    const before = process.env[k];
+    t.after(() => { if (before === undefined) delete process.env[k]; else process.env[k] = before; });
+    process.env[k] = v;
+  }
+  const member = 'secondary-user';
+  const row = { owner, seller_id:'8', credential:sealFunPay(owner, 'primary-token'), keep_online:false };
+  let race = false, writes = 0;
+  const token = 'secondary-token';
+  t.mock.method(globalThis, 'fetch', async (address, options) => {
+    const url = new URL(address);
+    if (url.hostname === 'funpay.com') {
+      const seller = options.headers.Cookie.includes(token) ? 8 : 9;
+      return new Response(`<body data-app-data='{"userId":${seller},"csrf-token":"csrf"}'>`);
+    }
+    if (options.method === 'POST' && race) {
+      race = false;
+      return Response.json({code:'23505'}, {status:409});
+    }
+    if (options.method === 'GET') {
+      const match = url.searchParams.get('seller_id') === 'eq.8' && !race;
+      return Response.json(match ? [row] : []);
+    }
+    assert.equal(options.method, 'PATCH');
+    assert.equal(url.searchParams.get('owner'), 'eq.' + owner);
+    writes++;
+    Object.assign(row, JSON.parse(options.body));
+    return Response.json([row]);
+  });
+  const enable = () => manageAutomation('funpay.automation.enable', member, {token});
+  const linked = await enable();
+  assert.equal(linked.shared,true);
+  assert.doesNotMatch(JSON.stringify(linked), /token|credential|owner/);
+  race = true;
+  assert.equal((await enable()).shared,true);
+  assert.equal(writes,0);
+  const toggle = key => manageAutomation('funpay.automation.online', member,
+    { shared:true, owner, seller_id:'8', token:key, enabled:true });
+  await assert.rejects(toggle('wrong-token'), { status:409 });
+  assert.equal(writes,0);
+  await toggle(token);
+  assert.equal(row.keep_online,true);
+  await manageAutomation('funpay.automation.disable', member, {shared:true});
+  assert.equal(writes,1);
+  assert.equal(openFunPay(owner,row.credential),'primary-token');
+});
+
 test('public badge requires independent evidence without seller credentials', async t => {
   let html = '<span class="media-user-status">Онлайн</span>';
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
