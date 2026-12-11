@@ -1,10 +1,11 @@
 (() => {
-  const names = { gmail: 'Gmail', github: 'GitHub', telegram: 'Telegram' };
-  const pluginName = { gmail: 'gmail', джимейл: 'gmail', github: 'github', гитхаб: 'github', telegram: 'telegram', телеграм: 'telegram', тг: 'telegram' };
-  const explicit = /(^|\s)@(gmail|джимейл|github|гитхаб|telegram|телеграм|тг)(?=$|[\s,.:!?])/giu;
-  const secret = /\b(?:gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|ya29\.[\w.-]{12,}|\d{6,16}:[\w-]{25,100})\b/i;
-  const write = new Set(['gmail.send', 'gmail.trash', 'github.branch', 'github.commit', 'github.pull', 'telegram.send', 'telegram.edit']);
-  const supported = new Set([...write, 'github.search', 'github.repo', 'github.file', 'gmail.list', 'gmail.read', 'telegram.dialogs', 'telegram.messages']);
+  const names = { gmail: 'Gmail', github: 'GitHub', telegram: 'Telegram', funpay: 'FunPay' };
+  const pluginName = { gmail: 'gmail', джимейл: 'gmail', github: 'github', гитхаб: 'github', telegram: 'telegram', телеграм: 'telegram', тг: 'telegram', funpay: 'funpay', фанпей: 'funpay', фанпэй: 'funpay' };
+  const explicit = /(^|\s)@(gmail|джимейл|github|гитхаб|telegram|телеграм|тг|funpay|фанпей|фанпэй)(?=$|[\s,.:!?])/giu;
+  const secret = /\b(?:gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|ya29\.[\w.-]{12,}|\d{6,16}:[\w-]{25,100}|golden_key\s*[:=]\s*[\w.%+~-]{8,})\b/i;
+  const write = new Set(['gmail.send', 'gmail.trash', 'github.branch', 'github.commit', 'github.pull', 'telegram.send', 'telegram.edit',
+    'funpay.publish', 'funpay.edit', 'funpay.delete', 'funpay.stock', 'funpay.automation.rule', 'funpay.automation.online']);
+  const supported = new Set([...write, 'github.search', 'github.repo', 'github.file', 'gmail.list', 'gmail.read', 'telegram.dialogs', 'telegram.messages', 'funpay.automation.status']);
   const progress = {
     'gmail.list': ['Ищу письма в Gmail…', 'Проверяю папку и фильтры…', 'Собираю список писем…'],
     'gmail.read': ['Открываю письмо…', 'Читаю письмо Gmail…', 'Распознаю текст и заголовки…'],
@@ -20,6 +21,13 @@
     'telegram.messages': ['Нахожу чат Telegram…', 'Читаю сообщения…'],
     'telegram.send': ['Отправляю сообщение в Telegram…', 'Жду подтверждения Telegram…'],
     'telegram.edit': ['Обновляю сообщение Telegram…', 'Проверяю ответ Telegram…'],
+    'funpay.publish': ['Открываю раздел FunPay…', 'Публикую предложение на FunPay…', 'Жду подтверждения от FunPay…'],
+    'funpay.edit': ['Открываю предложение FunPay…', 'Сохраняю изменения…', 'Проверяю ответ FunPay…'],
+    'funpay.delete': ['Проверяю предложение FunPay…', 'Удаляю предложение…', 'Жду подтверждения удаления…'],
+    'funpay.stock': ['Проверяю настройки автовыдачи…', 'Пополняю запас товара…', 'Жду подтверждения остатка…'],
+    'funpay.automation.rule': ['Настраиваю автоматизацию FunPay…', 'Сохраняю правило…'],
+    'funpay.automation.online': ['Сохраняю режим онлайна FunPay…'],
+    'funpay.automation.status': ['Проверяю фоновое подключение FunPay…']
   };
   const contexts = new WeakMap();
 
@@ -45,14 +53,14 @@
     check(job);
     return data;
   }
-  function confirm(job, view, title, content) {
+  function confirm(job, view, title, content, inventory) {
     check(job);
     view.set('Жду подтверждения…');
     return new Promise(resolve => {
       const card = element('div', 'hm-chat-plugin-confirm');
       const actions = element('div', 'hm-plugin-actions');
       const finish = (ok) => { clearInterval(timer); card.remove(); resolve(ok); };
-      const deadline = Date.now() + 90000;
+      const deadline = Date.now() + (inventory ? 300000 : 90000);
       const timer = setInterval(() => {
         if (job.user !== curUser?.id || job.history !== chatHistory || Date.now() > deadline) finish(false);
       }, 500);
@@ -64,10 +72,128 @@
         detail.append(element('summary', '', 'Содержимое'), element('pre', 'hm-chat-plugin-result', content));
         card.append(detail);
       }
+      if (inventory) {
+        const label = element('label', 'hm-plugin-field', 'Автовыдача из TXT · одна позиция на строку');
+        const input = element('input', 'stp-input');
+        input.type = 'file';
+        input.accept = '.txt,text/plain';
+        const info = element('span', 'stp-row-desc', 'Файл не попадёт в историю чата и модель.');
+        const submit = actions.firstElementChild;
+        submit.disabled = true;
+        input.onchange = async () => {
+          submit.disabled = true;
+          inventory.stock = '';
+          const file = input.files[0];
+          if (!file || file.size > 72000 || !/\.txt$/i.test(file.name)) {
+            info.textContent = 'Выбери текстовый файл UTF-8 до 72 КБ.';
+            return;
+          }
+          try {
+            const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+            const stock = parseInventory(text);
+            if (file !== input.files[0]) return;
+            inventory.stock = stock;
+            info.textContent = 'К загрузке · ' + stock.split('\n').length + ' поз.';
+            submit.disabled = false;
+          } catch {
+            info.textContent = 'Проверь UTF-8 и список. Допускается от 1 до 200 уникальных позиций, до 900 символов каждая и 18 000 всего.';
+          }
+        };
+        label.append(input, info);
+        card.append(label);
+      }
       card.append(actions);
       view.slot.replaceChildren(card);
       scrollChat();
     });
+  }
+
+  function parseInventory(text) {
+    const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    if (!lines.length || lines.length > 200 || lines.length !== new Set(lines).size ||
+        text.length > 18000 || lines.some(x => x.length > 900 || secret.test(x) || /[\0\r]/.test(x))) {
+      throw Error('Некорректный список');
+    }
+    return lines.join('\n');
+  }
+
+  async function funpayStep(job, access, action, args, view) {
+    const addStock = action === 'funpay.stock';
+    const publish = action === 'funpay.publish';
+    const remove = action === 'funpay.delete';
+    if (publish && !/^[1-9]\d{0,11}$/.test(args.node || '')) throw Error('Сначала укажи, в каком разделе FunPay опубликовать предложение.');
+    if (secret.test(args.title || '') || secret.test(args.description || '')) throw Error('В открытых полях товара обнаружены данные, похожие на токен.');
+    check(job);
+    if (write.has(action)) {
+      const label = {
+        'funpay.publish': 'Опубликовать товар на FunPay?',
+        'funpay.edit': 'Изменить лот №' + args.offer + '?',
+        'funpay.delete': 'Удалить лот №' + args.offer + '?',
+        'funpay.stock': 'Пополнить автовыдачу лота №' + args.offer + '?',
+        'funpay.automation.rule': 'Изменить правило FunPay?',
+        'funpay.automation.online': (args.enabled ? 'Включить' : 'Выключить') + ' серверный онлайн FunPay?'
+      }[action];
+      if (args.stockFile && job.file) {
+        if (job.file.size > 72000) throw Error('Размер TXT превышает 72 КБ.');
+        try {
+          args.stock = parseInventory(new TextDecoder('utf-8', { fatal: true }).decode(await job.file.arrayBuffer()));
+        } catch {
+          throw Error('Проверь кодировку UTF-8 и список. Нужны от 1 до 200 уникальных позиций, до 900 символов каждая и 18 000 всего.');
+        }
+        delete args.stockFile;
+        if (await window.HmPlugins.containsFunPayKey(args.stock)) throw Error('Файл содержит ключ подключения.');
+        check(job);
+      }
+      const inventory = args.stockFile === true ? {} : null;
+      const preview = [
+        args.node && 'Раздел · ' + (args.categoryLabel || args.node), args.title, args.description,
+        args.price && 'Цена · ' + args.price, args.amount && 'Количество · ' + args.amount,
+        args.stock && 'Автовыдача · ' + (args.reuseStock ? 'один материал для всех' :
+          new Set(args.stock.split(/\r?\n/).map(x => x.trim()).filter(Boolean)).size + ' поз.'),
+        args.rule && args.rule + ' · ' + (args.remove ? 'удалить' : args.reply),
+        action === 'funpay.automation.online' && (args.enabled ?
+          'Сервер будет опрашивать события FunPay даже при закрытом чате.' :
+          'Обработка заказов и автовыдача продолжат работать.')
+      ].filter(Boolean).join('\n');
+      if (!await confirm(job, view, label, preview, inventory)) return null;
+      check(job);
+      if (inventory) {
+        args.stock = parseInventory(inventory.stock);
+        delete args.stockFile;
+        if (await window.HmPlugins.containsFunPayKey(args.stock)) throw Error('Файл содержит ключ подключения.');
+        check(job);
+      }
+    }
+    view.cycle(publish && args.stock ? ['Открываю раздел FunPay…', 'Публикую товар с автовыдачей…', 'Проверяю результат FunPay…'] : progress[action]);
+    const data = await access.invoke(action, args);
+    check(job);
+    if (action === 'funpay.automation.rule') {
+      const rules = { message: 'Автоответ на сообщения', confirmed: 'Сообщение после подтверждения', review: 'Публичный ответ на отзыв' };
+      const rule = rules[data.rule] || 'Команда ' + safe(data.rule, 30);
+      return { action, text: rule + (data.removed ? ' · отключено.' : ' · сохранено на сервере.') };
+    }
+    if (action === 'funpay.automation.online' || action === 'funpay.automation.status') {
+      const detail = !data.available ? 'Серверная автоматизация ещё не настроена.' : !data.enabled ? 'Серверное подключение FunPay выключено.' :
+        data.ready ? 'Серверное подключение FunPay работает.' : 'Ожидается успешная фоновая проверка FunPay.';
+      const pending = data.pending?.map(item => safe(item.event, 60) + ' · ' + (item.state === 'waiting' ? 'нет позиций в запасе' : 'проверь результат на FunPay'));
+      const presence = data.visibleOnline === true ? 'Публичный профиль онлайн.' :
+        data.visibleOnline === false ? 'Публичный профиль офлайн.' : 'Статус профиля не подтверждён.';
+      const mode = data.online ? '**Серверный онлайн включён.** ' + presence : '**Серверный онлайн выключен.**';
+      return { action, text: [data.enabled && mode, data.lastHeartbeat &&
+        'Последний успешный опрос событий — ' + new Date(data.lastHeartbeat).toLocaleString() + '.',
+        detail, data.issue, data.chatIssue, data.heartbeatIssue, data.rules?.length && 'Включены правила: ' + data.rules.join(', '),
+        pending?.length && 'Требуют проверки:\n' + pending.join('\n')].filter(Boolean).join('\n') };
+    }
+    const offer = /^[1-9]\d{0,11}$/.test(data?.offer || '') ? data.offer : '';
+    if (!offer) throw Object.assign(Error('FunPay не вернул ID предложения. Проверь список своих предложений перед повтором.'),
+      { code: publish ? 'FUNPAY_PUBLICATION_UNCONFIRMED' : undefined });
+    const stockStatus = Number.isInteger(data.added) ? (data.delivery === 'server' ? ' Выдача через сервер HarmonyAI.' : ' Автовыдача FunPay включена.') +
+      ' Добавлено позиций: ' + data.added + '.' + (data.sku ? ' Артикул: HA-' + data.sku + '.' : '') : '';
+    const text = addStock ? 'Предложение №' + offer + '.' + stockStatus :
+      publish ? 'Опубликовано предложение №' + offer + '.' :
+        'Предложение №' + offer + (remove ? ' удалено.' : ' обновлено.');
+    const link = remove ? '' : 'https://funpay.com/lots/offer?id=' + offer;
+    return { action, text: text + (addStock ? '' : stockStatus), link, linkLabel: 'Открыть предложение FunPay' };
   }
 
   async function telegramStep(job, api, action, args, view) {
@@ -122,6 +248,7 @@
     const id = action.split('.')[0];
     const access = await window.HmPlugins.chatAccess(id, write.has(action));
     check(job);
+    if (id === 'funpay') return funpayStep(job, access, action, args, view);
     if (!write.has(action) || id === 'telegram') view.cycle(progress[action]);
     if (args.fromResults) {
       const evidence = entries.map(e => e.text).join('\n\n');
@@ -183,32 +310,112 @@
     return entry;
   }
 
-  const operationWords = /(?:покажи|найди|прочита|отправ|создай|проверь|измен|открой|сделай|удали|перемести|посмотри|добав|пополни|публику|выстав|вылож|отредактир|настрой|поставь|отключи|автоответ|\b(?:read|find|show|send|open|create|edit|search|publish|delete|stock)\b)/iu;
+  const funpayName = /funpay|фан[ -]?п[еэ](?:й|я|ю|е|ем)/iu;
+  const operationWords = /(?:покажи|найди|прочита|отправ|создай|проверь|измен|открой|сделай|удали|перемести|посмотри|добав|пополни|публику|выстав|вылож|отредактир|настрой|загрузи|поставь|включи|выключи|отключи|статус|автоответ|\b(?:read|find|show|send|open|create|edit|search|publish|delete|stock)\b)/iu;
 
-  function requestSelection(text, forced, state) {
+  function listingRequest(text) {
+    return /(?:лот|товар|предложени|listing|offer|пополни)/iu.test(text) &&
+      /(?:авто[\s-]*выдач|auto[\s-]*delivery|раздел[а-яё]*\s+[^\n].{0,130}(?:→|[-–—]))/iu.test(text);
+  }
+
+  function publicationTitle(text) {
+    const task = text.replace(explicit, '$1').trim();
+    if (!/^(?:создай|опубликуй|выставь|выложи|добавь|create|publish)\s+(?:(?:новый|новое|новую|a|new)\s+)*(?:предложение|предлоежние|объявление|лот|товар|offer|listing)(?=$|[\s,.:;!?])/iu.test(task)) return '';
+    const field = task.match(/(?:^|[\n,.;])[ \t]*(?:название|заголовок|title)(?:[ \t]*[:—–-][ \t]*|[ \t]+)([^\r\n]+)/iu)?.[1];
+    const title = field?.split(/[,.;]\s*(?=(?:цена|описание|категория|раздел|количество|автовыдача|price|description|category|amount|stock)(?=[:\s]))/iu, 1)[0];
+    return title?.trim().replace(/^["«“]+|["»”]+$/gu, '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ') || '';
+  }
+
+  function retryConfirmed(text) {
+    return /^(?:(?:я\s+)?проверил[аи]?[.,\s]+)?(?:(?:лота|лотов|предложения|предложений)(?:\s+у\s+меня)?\s+нет|список(?:\s+предложений)?\s+пуст)[\s.!]*$/iu.test(text.trim());
+  }
+
+  function followUp(text) {
+    const task = text.trim().replace(/[.?!]+$/u, '').replace(/\s+(?:на|в)\s+(?:funpay|фанпей|фанпэй)$/iu, '');
+    const short = task.replace(/^(?:(?:так|ну|да|давай|тогда|пожалуйста|ты)[,\s]+){1,5}/iu, '');
+    if (retryConfirmed(short) ||
+        /^(?:(?:попробуй|попробуйте|сделай)\s+(?:(?:еще|ещё)\s+раз|снова)(?:\s+(?:выставить|опубликовать)(?:\s+(?:лот|предложение))?)?|(?:повтори|продолжи)(?:\s+публикацию)?|(?:выстав[ьи]|выставляй|опубликуй|публикуй|выложи|создай|добавь)(?:\s+(?:его|это|лот|товар|пр[е]?дл[а-яё]{3,14}))?|try again|publish it)$/iu.test(short)) return 'write';
+    if (/(?:^|\n)\s*(?:автовыдач|позици|выдавай|выдавать|цена|количество|названи|описани|раздел|подраздел)|→|\s>\s|^https:\/\/funpay\.com\/|^\s*(?:№\s*)?[1-9]\d{0,11}\s*$/iu.test(task)) return 'details';
+    return '';
+  }
+
+  function legacyRefusal(history, index) {
+    // Older clients stored HTTP 428 as uncertain. A guard reply made no write of its own.
+    for (let i = index; i >= 0; i--) {
+      const entry = history[i];
+      const text = String(entry.content || '').trim();
+      if (entry.role === 'user' && followUp(text) === 'write') continue;
+      if (entry.role !== 'assistant' || !entry.funpayReply?.factsOnly ||
+          (entry.funpayReply.outcome && entry.funpayReply.outcome !== 'uncertain')) return false;
+      if (/^FunPay не подтвердил предыдущую публикацию\. Проверь список предложений\./u.test(text)) continue;
+      return /^FunPay не подтвердил публикацию конкретного предложения\. Проверь список своих предложений перед повтором\. Ответ FunPay: HTTP 428\.(?: Код диагностики: [a-z\d]+\.)?$/iu.test(text);
+    }
+    return false;
+  }
+
+  function funpayContext(history) {
+    const later = [];
+    let outcome, link, linked = false;
+    for (let i = history.length - 1; i >= Math.max(0, history.length - 12); i--) {
+      const item = history[i];
+      const text = typeof item.content === 'string' ? item.content.trim() : '';
+      if (item.role === 'assistant') {
+        linked = Boolean(item.funpayReply);
+        if (linked && !outcome) {
+          link = item.funpayReply.link;
+          outcome = legacyRefusal(history, i) ? 'rejected' : item.funpayReply.outcome ||
+            (/^(?:FunPay не подтвердил публикацию|FunPay сохранил черновик|FunPay не вернул ID предложения)/i.test(text) ? 'uncertain' :
+              link && /опубликован|публикация завершена/i.test(text) ? 'published' : 'open');
+        }
+        continue;
+      }
+      if (item.role !== 'user' || !text) break;
+      const anchor = /(?:^|\s)@(?:funpay|фанпей|фанпэй)(?=$|[\s,.:!?])/iu.test(text) ||
+        (operationWords.test(text) && (funpayName.test(text) || listingRequest(text)));
+      if (anchor) return { outcome, link, requests: [item.content, ...later.slice(0, 2).reverse()] };
+      const kind = followUp(text);
+      if (!linked && !kind) break;
+      if (kind !== 'write') later.push(item.content);
+      linked = false;
+    }
+    return null;
+  }
+
+  function requestSelection(text, forced, state, history) {
     const plugins = new Set(forced ? [forced] : []);
     const task = text.replace(explicit, (matched, space, key) => { plugins.add(pluginName[key.toLowerCase()]); return space; }).trim();
     if (!plugins.size && operationWords.test(task)) {
+      if (listingRequest(task) || /авто[ -]?выдач/iu.test(task) || /(?:вечный|постоянный)\s+онлайн/iu.test(task)) plugins.add('funpay');
       for (const [id, pattern] of Object.entries({
         gmail: /gmail|джимейл/iu, github: /github|гитхаб/iu, telegram: /telegram|телеграм|(?:^|\s)тг(?=\s|$)/iu,
-      })) if (pattern.test(task)) plugins.add(id);
+        funpay: funpayName
+      })) if (!plugins.has('funpay') && pattern.test(task)) plugins.add(id);
       if (!plugins.size && /^(?:прочитай|покажи|перемести|открой|измени|отправь)\s+(?:его|её|это|последн|перв|втор|треть|(?:письмо|сообщение)\s*№?\d)/iu.test(task)) {
-        for (const id of state?.plugins || []) plugins.add(id);
+        for (const id of state?.plugins || []) if (id !== 'funpay') plugins.add(id);
       }
     }
-    return { task, plugins: [...plugins].filter(id => Object.hasOwn(names, id)) };
+    const context = !plugins.size || plugins.has('funpay') ? funpayContext(history) : null;
+    const kind = followUp(task);
+    if (!plugins.size && context && kind) plugins.add('funpay');
+    const anchor = context?.requests[0]?.replace(explicit, '$1').trim();
+    const title = anchor ? publicationTitle(task) : '';
+    const previousTitle = title ? publicationTitle(anchor) : '';
+    const sameListing = title && previousTitle ? title === previousTitle : Boolean(kind || task === anchor);
+    const continuation = context && plugins.has('funpay') && sameListing;
+    return { task, plugins: [...plugins].filter(id => Object.hasOwn(names, id)), context: continuation ? context : null };
   }
 
-  async function route(text, forced = '') {
+  async function route(text, forced = '', file = null) {
     const history = chatHistory;
     const user = curUser?.id;
     const previousState = contexts.get(history);
-    const { task, plugins } = requestSelection(text, forced, previousState);
+    const { task, plugins, context } = requestSelection(text, forced, previousState, history);
     if (!plugins.length || !user) return false;
-    if (secret.test(text)) { toast('Токены добавляются через Настройки → Плагины.'); return true; }
+    if (secret.test(text) && !plugins.includes('funpay')) { toast('Токены добавляются через Настройки → Плагины.'); return true; }
     const state = previousState || { gmail: [], previous: [], telegramMail: null, plugins: [], busy: false };
     if (state.busy) { toast('Плагин ещё выполняет предыдущий запрос.'); return true; }
-    const job = { user, history, task, state, plugins };
+    const isFunPay = plugins.includes('funpay');
+    const job = { user, history, task: isFunPay ? text : task, state, plugins, file };
     contexts.set(history, state);
     state.busy = true;
     state.plugins = plugins;
@@ -216,13 +423,41 @@
     const label = plugins.map(id => names[id]).join(' · ');
     const view = hmPlugin('chat_plugins', '');
     const entries = [];
-    const finish = (answer, result) => view.finish(answer, { plain: true, link: result?.link, linkLabel: result?.linkLabel,
-      historyContent: label + ' · результат показан в текущей сессии.' });
+    let outcome = context?.outcome === 'uncertain' ? 'uncertain' : undefined;
+    const finish = (answer, result, factsOnly = false) => view.finish(answer, { plain: !isFunPay, funpayReply: isFunPay, factsOnly, funpayOutcome: outcome, link: result?.link, linkLabel: result?.linkLabel,
+      historyContent: isFunPay ? answer : label + ' · результат показан в текущей сессии.' });
+    const answerFunPay = async (evidence, result) => {
+      view.cycle(['Готовлю ответ по FunPay…', 'Сверяю результат…']);
+      const response = await model(job, 'chat.response', { task: 'Ответь пользователю по результату запроса к FunPay.', evidence, mode: 'funpay' }).catch(() => null);
+      finish(safe(response?.text || evidence), result);
+    };
     try {
+      if (context?.outcome === 'restricted') {
+        outcome = 'restricted';
+        finish('HarmonyAI не публикует материалы для обхода защит и вредоносные инструменты.', undefined, true);
+        return true;
+      }
+      if (context?.outcome === 'published') {
+        outcome = 'published';
+        finish('Предложение уже опубликовано.', context.link ? { link: context.link } : undefined, true);
+        return true;
+      }
       view.cycle(['Составляю план · ' + label, 'Уточняю параметры запроса…', 'Подбираю действия плагина…']);
-      const plan = await model(job, 'chat.plan', { task, plugins, previous: state.previous, hasMailList: state.gmail.length > 0 });
-      if (plan.question || !plan.steps?.length) {
-        finish(safe(plan.question || 'Уточни, что нужно сделать.'));
+      const plan = await model(job, 'chat.plan', { task: job.task, plugins, previous: isFunPay ? context?.requests || [] : state.previous, hasMailList: state.gmail.length > 0, stockFile: Boolean(file) });
+      if (plan.code === 'FUNPAY_RESTRICTED_LISTING') {
+        outcome = 'restricted';
+        finish(safe(plan.issue), undefined, true);
+        return true;
+      }
+      if (context?.outcome === 'uncertain' && !retryConfirmed(task)) {
+        outcome = 'uncertain';
+        finish('FunPay не подтвердил предыдущую публикацию. Проверь список предложений. Если он пуст, напиши «Проверил, список пуст».', undefined, true);
+        return true;
+      }
+      if (plan.question || plan.issue || !plan.steps?.length) {
+        if (isFunPay) outcome = 'open';
+        if (plan.question || !isFunPay) finish(safe(plan.question || 'Уточни, что нужно сделать.'));
+        else await answerFunPay(plan.issue || 'Задача по FunPay требует уточнения. Спроси пользователя, что нужно сделать с предложением.');
         return true;
       }
       if (plan.steps.length > 6 || plan.steps.some(step => !supported.has(step.action) || !plugins.includes(step.action.split('.')[0]))) throw Error('План вышел за рамки подключённых плагинов.');
@@ -230,15 +465,20 @@
         const entry = await execute(job, step, entries, view);
         if (!entry) {
           const evidence = [...entries.map(e => e.text), 'Действие отменено.'].join('\n\n');
-          finish(evidence);
+          finish(evidence, isFunPay ? entries.findLast(e => e.link) : undefined, isFunPay);
           return true;
         }
         entries.push(entry);
+        if (entry.action === 'funpay.publish') outcome = 'published';
       }
       const last = entries.at(-1);
       const evidence = entries.map(e => e.text).join('\n\n');
       const useModel = !entries.some(e => write.has(e.action)) && !['gmail.list', 'telegram.messages', 'telegram.dialogs', 'github.file'].includes(last.action);
-      if (useModel) {
+      if (isFunPay && entries.some(e => ['funpay.automation.online', 'funpay.automation.status'].includes(e.action))) {
+        finish(evidence, entries.findLast(e => e.link), true);
+      } else if (isFunPay) {
+        await answerFunPay(evidence, entries.findLast(e => e.link));
+      } else if (useModel) {
         view.cycle(['Готовлю ответ…', 'Собираю результаты…']);
         const response = await model(job, 'chat.response', { task, evidence }).catch(() => null);
         finish(safe(response?.text || evidence, 19000));
@@ -248,9 +488,12 @@
         finish(completed, entries.findLast(e => e.link));
       }
     } catch (error) {
+      if (error.code === 'FUNPAY_PUBLICATION_UNCONFIRMED') outcome = 'uncertain';
+      else if (error.code === 'FUNPAY_RESTRICTED_LISTING') outcome = 'restricted';
+      else if (error.code === 'FUNPAY_SAVE_REJECTED' && outcome !== 'published') outcome = 'rejected';
       const text = safe(error.message || 'Не удалось выполнить действие плагина.');
       const evidence = entries.length ? 'Выполнено до ошибки:\n' + entries.map(e => e.text).join('\n') + '\n\n' + text : text;
-      finish(evidence);
+      finish(evidence, isFunPay ? entries.findLast(e => e.link) : undefined, isFunPay);
       if (error.pluginId && history === chatHistory && job.user === curUser?.id) {
         const open = button('Подключить ' + names[error.pluginId], () => {
           openSettings();
@@ -259,10 +502,12 @@
         view.shell.msg.append(open);
       }
     } finally {
-      if (task) state.previous = [...state.previous, task].slice(-3);
+      if (!isFunPay && task) state.previous = [...state.previous, task].slice(-3);
       state.busy = false;
     }
     return true;
   }
-  window.HmChatPlugins = { route };
+  window.HmChatPlugins = { route,
+    hasFunPayKey(text) { return /\bgolden[_\s-]key\s*[:=]\s*[\w.%+~-]{8,}/i.test(text) || window.HmPlugins?.containsFunPayKey(text); }
+  };
 })();
