@@ -3778,7 +3778,7 @@ html:not([data-theme="light"]):not([data-theme="messenger"]) .msg-user{backgroun
       <div class="auth-switch">Уже зарегистрированы? <a href="#" onclick="toggleLoginHint();return false;">Войти</a></div>
       <div class="auth-hint" id="loginHint" style="display:none;"></div>
       <label class="auth-terms" id="authTermsWrap"><input type="checkbox" id="authTerms" onchange="hmTermsChanged()"><span>Я прочитал(а) и принимаю <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Условия использования</a>, <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Политику конфиденциальности</a> и <a href="/legal/ofera.html" target="_blank" rel="noopener noreferrer">Оферту</a></span></label>
-      <div class="auth-beta">Beta 0.8.123</div>
+      <div class="auth-beta">Beta 0.8.125</div>
     </div>
 
     <!-- Экран 2: Код подтверждения -->
@@ -3793,7 +3793,7 @@ html:not([data-theme="light"]):not([data-theme="messenger"]) .msg-user{backgroun
       <div class="auth-resend" id="btnResend" onclick="resendOTP()">Не пришел код? Отправить снова</div>
       <div class="auth-switch">Уже зарегистрированы? <a href="#" onclick="toggleLoginHint();return false;">Войти</a></div>
       <div class="auth-tos">Продолжая, вы соглашаетесь с <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Политикой Конфиденциальности</a> и <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Условиями Пользователя</a> HarmonyAI</div>
-      <div class="auth-beta">Beta 0.8.123</div>
+      <div class="auth-beta">Beta 0.8.125</div>
     </div>
 
   </div>
@@ -6561,6 +6561,7 @@ function renderUserAttachmentsMarkup(attachments=[]){
    хотя код ответа (агент, музыка, генерация) ещё читает их из pendingAttachments.
    Раньше трек висел в строке ввода, пока ИИ решал, что с ним делать. */
 const hmSentAttachments=new Set();
+const hmStockFiles=new WeakMap();
 function renderComposerAttachments(){
   const host=document.getElementById('composerAttachments');
   if(!host)return;
@@ -8400,7 +8401,7 @@ const RICH_SYSTEM=`
 {"title":"Тема","questions":[{"question":"Вопрос?","hint":"подсказка без ответа","options":[{"text":"вариант","correct":false,"explanation":"почему неверно"},{"text":"вариант","correct":true,"explanation":"почему верно"}]}]}
 \`\`\`
 Ровно один правильный вариант из 3–4, правдоподобные неверные, explanation у каждого. Вопросов — сколько попросили (по умолчанию 5).
-2) ГРАФИК — когда он помогает понять зависимость или данные:
+2) ГРАФИК — при явной просьбе построить функцию, для графического решения системы или когда график помогает проверить результат. Сначала реши задачу, отметь вычисленные точки, затем помести блок рядом с нужным шагом:
 \`\`\`chart
 {"type":"function","title":"…","x":[-10,10],"functions":[{"expr":"a*sin(b*x)","label":"y = a·sin(bx)"}],"params":[{"name":"a","label":"Амплитуда","min":0,"max":5,"step":0.1,"value":1}]}
 \`\`\`
@@ -8430,11 +8431,11 @@ expr — формула от x: + - * / ^, sin cos tan sqrt abs ln log exp, pi, 
 \`\`\`
 — события по времени. Текст вокруг блоков пиши как обычно: заголовки ###, жирные ключевые слова, короткие абзацы.
 9) ШКОЛЬНАЯ ЗАДАЧА (математика, геометрия, физика, химия) оформляй строго: **Дано:** (кратко, с обозначениями) → **Найти:** → **Решение:** (по шагам, каждая формула и вычисление отдельно, проверяй каждое число) → **Ответ:** (все искомые величины с единицами). К задаче по геометрии и физике ВСЕГДА добавляй чертёж, даже если не просили — после «Дано», перед «Решением».
-ЧЕРТЁЖ: сначала вычисли точные координаты из условия (стороны, углы, длины), затем
+ЧЕРТЁЖ: сначала выведи координаты из условия (стороны, углы, длины). Выбери одинаковый масштаб осей, вычисли место пересечения или проекцию, затем укажи её координаты отдельной вершиной. Равные отрезки обозначай одинаковым ticks, прямой угол отмечай right:true только при перпендикулярности. Чертёж без заданных размеров подпиши «схема, не в масштабе». Используй:
 \`\`\`figure
 {"title":"…","axes":false,"grid":false,"points":[{"id":"A","x":0,"y":0},{"id":"B","x":4,"y":0},{"id":"C","x":0,"y":3}],"polygons":[{"points":["A","B","C"]}],"segments":[{"from":"A","to":"B","label":"4 см","ticks":0},{"from":"C","to":"H","style":"dashed"}],"angles":[{"vertex":"A","from":"B","to":"C","right":true},{"vertex":"B","from":"C","to":"A","label":"37°"}],"circles":[{"center":"O","r":2}],"lines":[{"through":["A","B"],"type":"line|ray"}],"vectors":[{"from":"A","to":[2,2],"label":"F"}],"functions":[{"expr":"x^2-2","domain":[-3,3],"label":"y = x²−2"}],"texts":[{"x":1,"y":1,"text":"m"}]}
 \`\`\`
-Масштаб осей одинаковый — координаты должны соответствовать условию; подпиши всё, что дано и что ищем; axes/grid — для координатных задач и графиков. Силы, скорости — vectors из точки приложения. Тело на наклонной или горизонтальной плоскости — только так (направления посчитает интерфейс): {"title":"…","incline":{"angle":30,"forces":[{"type":"gravity","label":"mg"},{"type":"normal","label":"N"},{"type":"friction","label":"Fтр","dir":"up"},{"type":"pull","label":"F","dir":"up"}]}} (angle 0 — горизонтальный стол). Подписи — простой текст без $ и LaTeX (F₁, mg, Fтр, 30°, 4,8 см). Ключи, которые не нужны, не пиши.
+Масштаб осей одинаковый — координаты должны соответствовать условию; подпиши всё, что дано и что ищем; axes/grid — для координатных задач и графиков. Силы, скорости — vectors из точки приложения. Тело на наклонной или горизонтальной плоскости — только так (направления посчитает интерфейс): {"title":"…","incline":{"angle":30,"forces":[{"type":"gravity","label":"mg"},{"type":"normal","label":"N"},{"type":"friction","label":"Fтр","dir":"up"},{"type":"pull","label":"F","dir":"up"}]}} (angle 0 — горизонтальный стол). Для пружин springs: [{"from":[0,2],"to":[3,2],"label":"k₁"}], supports: [{"from":[0,0],"to":[0,3]}]. Границы, тело и соединительные линии задавай через segments/polygons, а последовательные пружины соединяй в общей точке. Подписи — простой текст без $ и LaTeX (F₁, mg, Fтр, 30°, 4,8 см). Ключи, которые не нужны, не пиши.
 Объёмные фигуры (стереометрия) — только через solid, вершины и невидимые рёбра построит интерфейс: {"title":"…","solid":{"type":"pyramid|prism|cube|box|tetra|cylinder|cone|sphere","n":4,"a":6,"b":6,"h":4,"r":2,"apothem":true,"heightLabel":"4 см","radiusLabel":"R"},"segments":[{"from":"A","to":"B","label":"6 см"},{"from":"S","to":"C","label":"√34"}]} — вершины основания A, B, C, D…, верх призмы A₁, B₁…, вершина пирамиды/конуса S, центр основания O, середина ребра (апофема) M; segments по этим именам добавляют подписи к рёбрам.
 10) ХИМИЯ — структурная формула вещества:
 \`\`\`molecule
@@ -8445,12 +8446,7 @@ expr — формула от x: + - * / ^, sin cos tan sqrt abs ln log exp, pi, 
 {"to":"адрес@если.известен","subject":"Тема","body":"Текст письма с приветствием, абзацами (\\n\\n) и подписью"}
 \`\`\`
 Пользователь отредактирует его и отправит кнопкой через Gmail, Mail.ru, Яндекс, Outlook или iCloud. Адрес не выдумывай: неизвестен — "to":"". Не дублируй текст письма вне блока.
-12) МАРШРУТ — по запросу пользователя выдели город, старт, финиш, обязательные остановки и способ передвижения. Если пункт нельзя однозначно определить, уточни его. Для карты передай адреса или названия с городом в порядке посещения.
-\`\`\`route
-{"mode":"walking","points":["Москва, Красная площадь","Москва, парк Зарядье"]}
-\`\`\`
-mode: driving, walking, transit или bicycling. До пяти точек. Время, расстояние и актуальные пробки показывает карта; не вычисляй и не выдумывай их в тексте. Для явного запрета на сеть дай только схему маршрута текстом.
-Для математических задач добавляй столько отдельных chart/figure, сколько нужно для решения. Несколько функций для сравнения или системы — в одном chart. У функции можно задать domain: [a,b] для ветви кусочной функции. Для параметрических и полярных кривых в figure используй parametric: [{"x":"cos(t)","y":"sin(t)","t":[0,6.283185]},{"r":"2*cos(3*t)","t":[0,6.283185]}]. Для неявного уравнения f(x,y)=0 используй figure с implicit: [{"expr":"x^2+y^2-4"}], x/y — диапазоны осей. Оси и масштаб проверяй по условию.
+Для математических задач добавляй столько отдельных chart/figure, сколько нужно для решения. Несколько функций для сравнения или системы — в одном chart. У функции можно задать domain: [a,b] для ветви кусочной функции. Для параметрических и полярных кривых в figure используй parametric: [{"x":"cos(t)","y":"sin(t)","t":[0,6.283185]},{"r":"2*cos(3*t)","t":[0,6.283185]}]. Для неявного уравнения f(x,y)=0 используй figure с implicit: [{"expr":"x^2+y^2-4"}], x/y — диапазоны осей. Используй xLabel/yLabel с единицами для физических зависимостей. Для графического решения систем передай все кривые на одних осях и отметь проверенные пересечения через points: [{"x":1,"y":2,"label":"A (1; 2)"}]. Для асимптот задай guides: [{"axis":"x","value":0,"label":"x = 0"}] и breaks: [0] у нужной функции. openStart/openEnd: true рисуют пустую граничную точку ветви с domain. Не соединяй ветви через исключённые значения.
 Системы уравнений пиши в отдельном $$…$$ с \\begin{cases} и \\end{cases}; строки системы разделяй \\\\. Выделяй итог через \\boxed{…}. Не заключай LaTeX в обратные кавычки.
 8) КНОПКИ — в конце содержательного ответа (не на приветствия и короткие реплики) 2–3 следующих шага:
 \`\`\`buttons
@@ -8673,6 +8669,7 @@ async function handleFiles(fileList){
       hmAudioDuration(slot.previewUrl).then(d=>{if(d){slot.duration=d;renderComposerAttachments();}});
     }
     if(kind==='image')slot.previewUrl=URL.createObjectURL(f);
+    if(kind==='document'&&/\.txt$/i.test(f.name))hmStockFiles.set(slot,f);
     pendingAttachments.push(slot);
     return {f,slot};
   });
@@ -8685,7 +8682,9 @@ async function handleFiles(fileList){
       try{
         if(!f.size)throw new Error('файл пустой');
         const parsed=await parseGenericFile(f);
-        const stored=await uploadAttachmentFileSafe(f);
+        // A TXT may contain private stock. Defer storage/indexing until the send route is known.
+        const deferred=hmStockFiles.has(slot);
+        const stored=deferred?null:await uploadAttachmentFileSafe(f);
         if(parsed.kind==='image'){
           const {dataUrl,mime}=await compressImageFile(f);
           Object.assign(slot,{kind:'image',name:f.name||'Изображение',mime:mime||'image/jpeg',dataUrl,base64:dataUrl.split(',')[1]||'',
@@ -8693,7 +8692,13 @@ async function handleFiles(fileList){
         }else{
           const doc=makeKnowledgeDoc(f.name,parsed.text,f.name.split('.').pop().toLowerCase());
           if(!doc.chunks.length)throw new Error('в файле не найден читаемый текст');
-          if(trainingMode&&hasTrainingAccess())hmIngestFileText(f.name,parsed.text,doc);
+          if(deferred)hmStockFiles.set(slot,{file:f,commit:async()=>{
+            const upload=await uploadAttachmentFileSafe(f);
+            Object.assign(slot,{id:upload?.id||null,url:upload?.url||'',storagePath:upload?.storagePath||null});
+            if(trainingMode&&hasTrainingAccess())hmIngestFileText(f.name,parsed.text,doc);
+            else if(!hmTempChat)storeKnowledgeDoc(doc,hasTrainingAccess()?'global':'user');
+          }});
+          else if(trainingMode&&hasTrainingAccess())hmIngestFileText(f.name,parsed.text,doc);
           else if(!hmTempChat)storeKnowledgeDoc(doc,hasTrainingAccess()?'global':'user');
           Object.assign(slot,{kind:'document',mime:f.type||'application/octet-stream',id:stored?.id||null,url:stored?.url||'',storagePath:stored?.storagePath||null,doc});
           window.HmStats?.file();
@@ -13377,6 +13382,25 @@ async function sendMsgInner(){
     try{await hmWaitAttachments();}finally{hideTyping();}
   }
   if(!text&&!pendingAttachments.length)return;
+  if(pendingAttachments.length&&(/авто[ -]?выдач/iu.test(text)||(/(?:funpay|фан[ -]?п[еэ])/iu.test(text)&&/запас|позици/iu.test(text)))){
+    if(moderationPaused){restoreComposerText(text);toast('Сначала возобнови диалог без вложений.');return;}
+    const file=pendingAttachments.length===1&&hmStockFiles.get(pendingAttachments[0])?.file;
+    if(!file||!window.HmChatPlugins){
+      restoreComposerText(text);
+      toast('Прикрепи один файл TXT с позициями автовыдачи.');
+      return;
+    }
+    removeAttachment(0);
+    await window.HmChatPlugins.route(text,'funpay',file);
+    return;
+  }
+  for(const slot of pendingAttachments.slice()){
+    const deferred=hmStockFiles.get(slot);
+    if(deferred?.commit){
+      await deferred.commit();
+      hmStockFiles.delete(slot);
+    }
+  }
   // Файл отправлен — сразу убираем его из строки ввода (в сообщении он уже виден).
   if(pendingAttachments.length){pendingAttachments.forEach(a=>hmSentAttachments.add(a));renderComposerAttachments();updateComposerPlaceholder();}
   hmPreBubble(text,pendingAttachments.slice());
@@ -13461,7 +13485,7 @@ async function sendMsgInner(){
     await handleImageGeneration(text,{image:await hmImageForEdit(att)});
     return;
   }
-  const wantsImage=imageGenModeActive||(isImageRequest(text)&&!pendingAttachments.some(a=>a.kind==='image'));
+  const wantsImage=imageGenModeActive||(!window.HmRich?.isTechnicalVisualRequest(text)&&isImageRequest(text)&&!pendingAttachments.some(a=>a.kind==='image'));
 
   // Нотный стан в режиме «Изображение»: генерацию картинок нот блокируем — качество
   // получится плохое. Отключаем image-режим и уходим в обычный текстовый путь (ABC-нотация).
@@ -15968,7 +15992,7 @@ function renderAbout(){
       <div class="stp-about-hero">
         <div class="stp-about-logo"><svg width="26" height="26" viewBox="0 0 64 64"><path d="M18 14h8v18h12V14h8v36h-8V39H26v11h-8z" fill="currentColor"/></svg></div>
         <div class="stp-about-name">HarmonyAI</div>
-        <div class="stp-about-ver">Beta 0.8.123</div>
+        <div class="stp-about-ver">Beta 0.8.125</div>
       </div>
       <div class="stp-row" onclick="hmOpenDoc('/legal/privacy.html')" role="link" tabindex="0">
         <div class="stp-row-label"><div class="stp-row-title">Политика конфиденциальности</div></div>
@@ -17173,6 +17197,13 @@ async function hmAgentRoute(text){
   if(!audios.length&&HM_VIDEO_LINK.test(text||''))return false;
   if(!audios.length&&!(hasText&&(recent.length||HM_AGENT_HINT.test(text))))return false;
   if(!window.MusicClient&&!audios.length&&!/лимит|остал|сброс/i.test(text||''))return false;
+  // Явная команда отправить файл на Яндекс должна выполняться как загрузка.
+  if((audios.length||recent.length)&&/(?<![а-яё])(?:загрузи(?:ть|те)?|залей(?:те)?|закинь(?:те)?|отправь(?:те)?|добавь(?:те)?)(?![а-яё])/iu.test(text||'')&&
+      /(?:яндекс\s*музык|я\.?\s?музык|yandex\s*music)/iu.test(text||'')&&
+      !/(?:убери|удали|вырежи|отдели|выдели)\s|минусовк/iu.test(text||'')){
+    await hmAgentRun('upload_track',{text,atts:pendingAttachments.slice()});
+    return true;
+  }
   /* «Убери вокал», «сделай минусовку», «оставь только голос» — разбор на партии
      сразу, без похода к модели: просьба понятна из текста. */
   if(hasText&&(audios.length||recent.length)&&window.HmStems&&window.HmStems.parse(text)){

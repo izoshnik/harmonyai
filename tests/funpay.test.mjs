@@ -5,6 +5,30 @@ import { normalizePluginPlan, planPluginRequest, resolveFunPayPublication, valid
 import { handler as pluginsHandler } from '../lib/util-plugins.js';
 
 const token = 'mock-key_for-tests';
+test('planner references TXT without inventing items or taking an ID from another listing', async t => {
+  const old = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'test';
+  t.after(() => { if (old === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = old; });
+  let invented = false;
+  t.mock.method(globalThis, 'fetch', async (_, opts) => {
+    const task = JSON.parse(JSON.parse(opts.body).messages.at(-1).content).task;
+    const stock = invented ? 'invented' : task.match(/STOCK_REF_[a-f0-9]{32}/)[0];
+    const steps = [{ action: 'funpay.stock', args: { offer: '765', stock } }];
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ steps }) } }] });
+  });
+  const plan = task => planPluginRequest({ plugins:['funpay'], task });
+  const text = 'Пополни автовыдачу лота №765 на FunPay из файла';
+  assert.deepEqual((await plan(text)).steps[0].args, { offer:'765', stockFile:true });
+  assert.deepEqual((await plan(text.replace('765','899'))).steps, []);
+  invented = true;
+  assert.deepEqual((await plan(text)).steps, []);
+});
+test('online planner requires an explicit boolean and the selected plugin', () => {
+  const action = 'funpay.automation.online';
+  const steps = [false, true, 'false', undefined].map(enabled => ({ action, args: { enabled } }));
+  assert.deepEqual(normalizePluginPlan({ steps }, ['funpay']).steps, steps.slice(0, 2));
+  assert.deepEqual(normalizePluginPlan({ steps }, ['gmail']).steps, []);
+});
 const sellerHome = () => new Response("<body data-app-data='{&quot;userId&quot;:7,&quot;csrf-token&quot;:&quot;global-csrf&quot;}'>",
   { headers: { 'set-cookie': 'PHPSESSID=server-session; Path=/' } });
 const sellerTradePage = (offers = []) => '<div class="user-link-name">Продавец</div>' + offers.map(([offer, title]) =>
@@ -39,7 +63,7 @@ test('FunPay connects, publishes, edits, deletes and appends unique stock throug
     assert.equal(url.pathname, '/lots/offerSave');
     assert.equal(options.headers.Origin, 'https://funpay.com');
     assert.equal(options.headers['X-CSRF-Token'], 'global-csrf');
-    assert.equal(options.body.get('csrf_token'), 'test&token');
+    assert.equal(options.body.get('csrf_token'), options.headers['X-CSRF-Token']);
     writes.push(options.body);
     return Response.json({ done: true, url: '/lots/offer?id=678' });
   });
@@ -61,7 +85,7 @@ test('FunPay connects, publishes, edits, deletes and appends unique stock throug
   assert.equal(writes[2].get('auto_delivery'), 'on');
   await funpay('funpay.delete', { token, offer: '678' });
   assert.deepEqual(Object.fromEntries(writes[3]), {
-    offer_id: '678', csrf_token: 'test&token', deleted: '1', form_created_at: '303'
+    offer_id: '678', csrf_token: 'global-csrf', deleted: '1', form_created_at: '303'
   });
 });
 
@@ -159,7 +183,7 @@ test('publication refreshes an explicitly stale editor once and stops on other p
       return new Response(base.replace('%OFFER%', '0').replace('%NODE%', '2456').replace('test&amp;token', 'token-' + editors));
     }
     assert.equal(path, '/lots/offerSave');
-    assert.equal(options.body.get('csrf_token'), 'token-' + editors);
+    assert.equal(options.body.get('csrf_token'), 'global-csrf');
     return reply(++saves);
   });
   const sale = { token, node: '2456', title: 'Шаблон', description: 'Описание', price: '50', amount: '1' };
@@ -321,11 +345,15 @@ test('the AI plans a new listing with stock in one operation from the original c
     const url = new URL(address);
     if (url.pathname.endsWith('/chat/completions')) {
       const input = JSON.parse(options.body).messages;
-      assert.equal(JSON.parse(input.at(-1).content).task, task);
+      const masked = JSON.parse(input.at(-1).content).task;
+      const ref = masked.split('\n').at(-1);
+      assert.match(ref, /^STOCK_REF_[a-f0-9]{32}$/);
+      assert.equal(masked.replace(ref, expectedStock), task);
+      assert.doesNotMatch(options.body, /Demo-ABC_1|Demo&xyz/);
       assert.match(input[0].content, /ONE funpay\.publish/i);
       return Response.json({ choices: [{ message: { content: JSON.stringify({ steps: [
         { action: 'funpay.publish', args: { game: 'ChatGPT', section: 'Прочее', title: 'Тестовый набор',
-          description: 'Тестовый комплект.', price: '250', stock: expectedStock, autoDelivery: true } }
+          description: 'Тестовый комплект.', price: '250', stock: ref, autoDelivery: true } }
       ], question: '' }) } }] });
     }
     assert.equal(url.origin, 'https://funpay.com');

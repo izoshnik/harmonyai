@@ -9,19 +9,25 @@ const user = content => ({ role: 'user', content });
 const bot = (content, funpayReply) => ({ role: 'assistant', content, funpayReply });
 const offerLink = 'https://funpay.com/lots/offer?id=481681';
 
-function browser(history, publishError, plan) {
+function browser(history, publishError, plan, approve = true) {
   const requests = [];
   const actions = [];
   const results = [];
-  const window = { HmPlugins: { chatAccess: async () => ({ invoke: async action => {
+  const writes = [];
+  const window = { HmPlugins: { containsFunPayKey: async () => false, chatAccess: async () => ({ invoke: async (action, args) => {
+    writes.push(args);
     actions.push(action);
     if (publishError) throw publishError;
     return { offer: '481681', node: '3400', added: 1 };
   } }) } };
   vm.runInNewContext(script, {
+    setInterval, clearInterval, TextDecoder, scrollChat() {},
+    document: { createElement: () => ({ children: [], append(...items) { this.children.push(...items); }, remove() {} }) },
     window, chatHistory: history, curUser: { id: 'owner' }, toast: assert.fail,
     hmTmUserTurn: content => history.push(user(content)),
-    hmPlugin: () => ({ cycle() {}, finish(content, options) {
+    hmPlugin: () => ({ cycle() {}, set() {}, slot: {
+      replaceChildren(card) { card.children.at(-1).children[approve ? 0 : 1].onclick(); }
+    }, finish(content, options) {
       results.push({ content, options });
       history.push(bot(content, options.funpayReply ? { outcome: options.funpayOutcome, link: options.link } : undefined));
     } }),
@@ -33,8 +39,39 @@ function browser(history, publishError, plan) {
         : { text: 'Предложение опубликовано.' };
     }
   });
-  return { route: window.HmChatPlugins.route, requests, actions, results };
+  return { route: window.HmChatPlugins.route, requests, actions, results, writes };
 }
+
+test('private TXT travels only to the confirmed stock action and duplicate files are refused', async () => {
+  const plan = {steps:[{action:'funpay.stock',args:{offer:'123',stockFile:true}}]};
+  const history = [];
+  const app = browser(history, null, plan);
+  const task = 'Пополни автовыдачу лота №123 на FunPay';
+  await app.route(task, 'funpay', new Blob(['private-A\r\nprivate-B']));
+  assert.equal(app.writes[0].stock, 'private-A\nprivate-B');
+  assert.doesNotMatch(JSON.stringify([app.requests, history]), /private-/);
+  const duplicate = browser([], null, plan);
+  await duplicate.route(task, 'funpay', new Blob(['private-A\nprivate-A']));
+  assert.deepEqual(duplicate.writes, []);
+  assert.match(duplicate.results[0].content, /уникальных/);
+});
+
+test('presence can be changed without a mention, but cancellation never writes', async () => {
+  const action = 'funpay.automation.online';
+  const plan = { steps: [{ action, args: { enabled: true } }] };
+  const cancelled = browser([], null, plan, false);
+  assert.equal(await cancelled.route('Включи вечный онлайн на FunPay'), true);
+  assert.deepEqual(cancelled.actions, []);
+  const app = browser([], null, plan);
+  assert.equal(await app.route('Включи вечный онлайн'), true);
+  assert.deepEqual(app.actions, [action]);
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.results[0].options.factsOnly, true);
+  const sale = browser([], null, undefined, false);
+  await sale.route('Загрузи товар на FunPay');
+  assert.deepEqual(sale.actions, []);
+  assert.match(sale.results[0].content, /отменено/);
+});
 
 test('FunPay routes implicit publication and keeps the original task after reopening a conversation', async () => {
   const history = [user(original), bot('Уточняю необходимые детали.', { outcome: 'open' }),

@@ -1,9 +1,73 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { automateListing, funpayWorker, managedTitle, matchesDelivery, openFunPay, pollFunPayAccount, renderFunPayTemplate, sealFunPay, selectFunPayReply } from '../lib/funpay-automation.js';
-import { parseOrder, parseSaleIds } from '../lib/funpay-events.js';
+import { parseOrder, parseSaleIds, publicPresence } from '../lib/funpay-events.js';
+import { manageAutomation } from '../lib/funpay-automation.js';
 
 const owner = 'bb29ede0-8c36-4c4b-8cad-efbedca35d58';
+
+test('public badge requires independent evidence without seller credentials', async t => {
+  let html = '<span class="media-user-status">Онлайн</span>';
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    assert.equal(url, 'https://funpay.com/users/8/');
+    assert.equal(opts.headers, undefined);
+    return new Response(html);
+  });
+  assert.equal(await publicPresence('8'), true);
+  html = '<span class="media-user-status">Был вчера</span>';
+  assert.equal(await publicPresence('8'), false);
+  html = '<div>Online</div>';
+  assert.equal(await publicPresence('8'), null);
+});
+
+test('server online is opt-in, scoped to the owner, and does not disable order polling when switched off', async t => {
+  const env = { FUNPAY_AUTOMATION_KEY: '1'.repeat(64), FUNPAY_WORKER_SECRET: '2'.repeat(64),
+    SUPABASE_URL: 'https://supabase.invalid', SUPABASE_SERVICE_ROLE_KEY: 'test' };
+  for (const [k,v] of Object.entries(env)) {
+    const before = process.env[k];
+    t.after(() => { if (before === undefined) delete process.env[k]; else process.env[k] = before; });
+    process.env[k] = v;
+  }
+  const row = { owner, seller_id: '8', lease_id: 'lease', credential: sealFunPay(owner, 'test-key-worker'), keep_online: false };
+  let beats = 0, sales = 0;
+  t.mock.method(globalThis, 'fetch', async (address, options) => {
+    const url = new URL(address);
+    if (url.hostname === 'supabase.invalid') {
+      assert.equal(url.searchParams.get('owner'), 'eq.' + owner);
+      if (url.pathname.endsWith('_lots')) return Response.json([]);
+      if (options.method === 'PATCH') Object.assign(row, JSON.parse(options.body));
+      return Response.json([row]);
+    }
+    if (url.pathname === '/runner/') {
+      beats++;
+      const objects = JSON.parse(options.body.get('objects'));
+      assert.deepEqual(objects.map(o => o.type), ['orders_counters', 'chat_bookmarks']);
+      assert.equal(objects[0].id, 8);
+      assert.equal(options.body.get('request'), 'false');
+      return Response.json({ objects: [{ type: 'orders_counters', id: 8, data: beats === 1 ? {} : false }] });
+    }
+    if (url.pathname === '/orders/trade') {
+      sales++;
+      return new Response('<h1 class="page-header">Мои продажи</h1>');
+    }
+    return new Response('<title>Чат / FunPay</title><body data-app-data=\'{"userId":8,"csrf-token":"csrf"}\'>');
+  });
+  const toggle = enabled => manageAutomation('funpay.automation.online', owner, { enabled, owner: 'ignored' });
+  await assert.rejects(toggle('false'), { status: 400 });
+  const poll = () => pollFunPayAccount(row, Date.now() + 5000);
+  await poll();
+  assert.equal(beats, 0);
+  assert.equal((await toggle(true)).online, true);
+  await poll();
+  assert.ok(row.last_heartbeat);
+  await poll();
+  assert.match(row.heartbeat_issue, /не подтвердил/);
+  assert.equal((await toggle(false)).online, false);
+  await poll();
+  assert.equal(beats, 2);
+  assert.equal(sales, 4);
+  assert.equal(row.last_heartbeat, null);
+});
 const sku = '01ABCDEF2345';
 const title = managedTitle('Шаблон заметок', sku);
 const offer = { sku, enabled: true, offer: '800', category: '2456', title };
@@ -50,7 +114,7 @@ test('the worker verifies the chat page, follows its canonical redirect and repo
     }
   });
   const seller = '<body data-app-data="{&quot;userId&quot;:8,&quot;csrf-token&quot;:&quot;csrf&quot;}">';
-  const row = { owner, seller_id: '8', credential: sealFunPay(owner, 'test-key-worker'), rules: {}, cursor: null };
+  const row = { owner, seller_id: '8', credential: sealFunPay(owner, 'test-key-worker'), rules: {}, cursor: null, chat_issue: null };
   let chatPage = 'forbidden';
   let saved;
   const warn = t.mock.method(console, 'warn', () => {});
@@ -80,10 +144,11 @@ test('the worker verifies the chat page, follows its canonical redirect and repo
   const req = { method: 'POST', headers: { authorization: 'Bearer ' + values.FUNPAY_WORKER_SECRET } };
   const res = { setHeader() {}, status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; } };
   await funpayWorker(req, res);
-  assert.deepEqual(res.body, { checked: 1, ok: false });
-  assert.match(saved.issue, /прочитать чаты.*HTTP 403/);
-  assert.deepEqual(warn.mock.calls[0].arguments[1], { stage: 'chats', status: 403 });
-  assert.equal(saved.last_poll, undefined);
+  assert.deepEqual(res.body, { checked: 1, ok: true });
+  assert.match(saved.chat_issue, /прочитать чаты.*HTTP 403/);
+  assert.equal(saved.issue, null);
+  assert.equal(saved.cursor.awaitingChatBaseline, true);
+  assert.ok(saved.last_poll);
   chatPage = 'wrong-seller';
   await funpayWorker(req, res);
   assert.deepEqual(res.body, { checked: 1, ok: false });

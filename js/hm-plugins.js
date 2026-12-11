@@ -7,7 +7,7 @@
     telegram: { title: 'Telegram', description: 'Чтение, отправка и редактирование сообщений с личного аккаунта.' },
     yandex: { title: 'Яндекс Музыка', description: 'Поиск треков, плейлисты, Моя волна и загрузка MP3.' },
     rutube: { title: 'RuTube', description: 'Поиск фильмов, сериалов и видео прямо в чате.' },
-    funpay: { title: 'FunPay', description: 'Лоты, автовыдача, автоответы и команды. Golden Key можно скопировать через EditThisCookie.' },
+    funpay: { title: 'FunPay', description: 'Публикация товаров, автовыдача и серверный онлайн из чата.' },
     api: { title: 'API', description: 'Ключи, баланс и настройки API HarmonyAI.', link: '/api/dashboard' },
     management: { title: 'Управление', description: 'Состояние сервиса и статистика.', link: '/management' }
   };
@@ -274,6 +274,16 @@
       serverLine.textContent = !state.available ? 'Администратор ещё не настроил фоновый сервер.' :
         state.issue || (state.ready ? 'Фоновая проверка FunPay работает.' : state.enabled ? 'Ожидается первая фоновая проверка.' : 'Серверное подключение выключено.');
       if (!state.available) return;
+        if (state.enabled) {
+          const visible = state.visibleOnline === true ? 'Профиль онлайн.' :
+            state.visibleOnline === false ? 'Профиль офлайн.' : 'Статус профиля не подтверждён.';
+          const last = state.lastHeartbeat ? ' Последняя проверка событий — ' + new Date(state.lastHeartbeat).toLocaleString() + '.' : '';
+          automation.append(node('p', 'stp-row-desc', state.online ?
+            'Серверный онлайн включён. ' + visible + last : 'Серверный онлайн выключен. В чате напиши «Включи вечный онлайн на FunPay».'));
+          for (const warning of [state.heartbeatIssue, state.chatIssue]) {
+            if (warning) automation.append(node('p', 'stp-row-desc', warning));
+          }
+        }
       if (saved) serverControls.append(button(state.enabled ? 'Обновить серверное подключение' : 'Включить серверную автоматизацию', () => runServer(async () => {
         const current = await restoreFunPay(user);
         if (!current || curUser?.id !== user) throw Error('Сначала подключи FunPay.');
@@ -282,7 +292,7 @@
         return status.ready ? 'Подключено.' : 'Сохранено. Ожидается фоновая проверка.';
       }), !state.enabled));
       if (state.enabled) serverControls.append(button('Отключить серверную автоматизацию', () => runServer(async () => {
-        if (!window.confirm('Автоматизация остановится, а серверный ключ и правила будут удалены. Опубликованные лоты останутся в FunPay.')) return '';
+        if (!window.confirm('Отключить автоматизацию и удалить серверный ключ, правила, запас товаров и историю выдачи? Лоты останутся на FunPay. Для остановки только онлайна напиши в чате «Выключи онлайн на FunPay».')) return '';
         await call('funpay.automation.disable');
         if (view.isConnected) detail('funpay');
         return 'Серверная автоматизация отключена.';
