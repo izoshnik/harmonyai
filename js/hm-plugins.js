@@ -262,6 +262,18 @@
     host.append(row);
     return enabled;
   }
+  function connectionChanged(user, plugin = 'funpay') {
+    window.dispatchEvent(new CustomEvent('hm:plugin-change', { detail: { user, plugin } }));
+  }
+  async function serverStatus(user, readinessOnly = false) {
+    const saved = await restoreFunPay(user);
+    if (curUser?.id !== user) throw Error('Сессия HarmonyAI изменилась.');
+    const shared = saved?.shared === true;
+    const state = await call('funpay.automation.status', { shared, readinessOnly }, shared ? saved.token : undefined);
+    const mismatch = saved && state.seller && state.seller !== saved.account;
+    return { ...state, enabled: state.enabled && !mismatch, ready: state.ready && !mismatch,
+      localSeller: saved?.account, mismatch: Boolean(mismatch) };
+  }
   function funpayDetail(view, user) {
     const account = section(view, 'Подключение');
     const automation = section(view, 'Серверная автоматизация');
@@ -269,31 +281,41 @@
     const runServer = runner(serverLine);
     const serverControls = toolbar(automation);
     serverLine.textContent = 'Проверяю сервер…';
-    Promise.all([call('funpay.automation.status'), restoreFunPay(user).catch(() => null)]).then(([state, saved]) => {
+    Promise.all([serverStatus(user), restoreFunPay(user).catch(() => null)]).then(([state, saved]) => {
       if (!view.isConnected || curUser?.id !== user) return;
       serverLine.textContent = !state.available ? 'Администратор ещё не настроил фоновый сервер.' :
         state.issue || (state.ready ? 'Фоновая проверка FunPay работает.' : state.enabled ? 'Ожидается первая фоновая проверка.' : 'Серверное подключение выключено.');
       if (!state.available) return;
-        if (state.enabled) {
-          const visible = state.visibleOnline === true ? 'Профиль онлайн.' :
-            state.visibleOnline === false ? 'Профиль офлайн.' : 'Статус профиля не подтверждён.';
-          const last = state.lastHeartbeat ? ' Последняя проверка событий — ' + new Date(state.lastHeartbeat).toLocaleString() + '.' : '';
-          automation.append(node('p', 'stp-row-desc', state.online ?
-            'Серверный онлайн включён. ' + visible + last : 'Серверный онлайн выключен. В чате напиши «Включи вечный онлайн на FunPay».'));
-          for (const warning of [state.heartbeatIssue, state.chatIssue]) {
-            if (warning) automation.append(node('p', 'stp-row-desc', warning));
-          }
+      if (state.shared) automation.append(node('p', 'stp-row-desc', 'Общий профиль продавца. Запас, правила и онлайн синхронизированы между аккаунтами.'));
+      if (state.enabled) {
+        const visible = state.visibleOnline === true ? 'Профиль онлайн.' :
+          state.visibleOnline === false ? 'Профиль офлайн.' : 'Статус профиля не подтверждён.';
+        const last = state.lastHeartbeat ? ' Последняя проверка событий — ' + new Date(state.lastHeartbeat).toLocaleString() + '.' : '';
+        automation.append(node('p', 'stp-row-desc', state.online ?
+          'Серверный онлайн включён. ' + visible + last : 'Серверный онлайн выключен. В чате напиши «Включи вечный онлайн на FunPay».'));
+        for (const warning of [state.heartbeatIssue, state.chatIssue]) {
+          if (warning) automation.append(node('p', 'stp-row-desc', warning));
         }
+      }
       if (saved) serverControls.append(button(state.enabled ? 'Обновить серверное подключение' : 'Включить серверную автоматизацию', () => runServer(async () => {
         const current = await restoreFunPay(user);
         if (!current || curUser?.id !== user) throw Error('Сначала подключи FunPay.');
         const status = await call('funpay.automation.enable', {}, current.token);
+        await (await funpayStore()).save(user, { ...current, shared: status.shared === true });
+        connectionChanged(user);
         if (view.isConnected) detail('funpay');
         return status.ready ? 'Подключено.' : 'Сохранено. Ожидается фоновая проверка.';
       }), !state.enabled));
-      if (state.enabled) serverControls.append(button('Отключить серверную автоматизацию', () => runServer(async () => {
+      if (state.enabled && state.shared) serverControls.append(button('Отключить общий доступ здесь', () => runServer(async () => {
+        await (await funpayStore()).save(user, { ...saved, shared: false });
+        connectionChanged(user);
+        if (view.isConnected) detail('funpay');
+        return 'Общий доступ отключён в этом браузере.';
+      })));
+      if (state.enabled && !state.shared) serverControls.append(button('Отключить серверную автоматизацию', () => runServer(async () => {
         if (!window.confirm('Отключить автоматизацию и удалить серверный ключ, правила, запас товаров и историю выдачи? Лоты останутся на FunPay. Для остановки только онлайна напиши в чате «Выключи онлайн на FunPay».')) return '';
         await call('funpay.automation.disable');
+        connectionChanged(user);
         if (view.isConnected) detail('funpay');
         return 'Серверная автоматизация отключена.';
       })));
@@ -335,6 +357,7 @@
         const data = await call('funpay.connect', {}, token);
         if (!data.account || curUser?.id !== user) throw Error('FunPay не подтвердил подключение.');
         await (await funpayStore()).save(user, { token, account: data.account });
+        connectionChanged(user);
         if (curUser?.id !== user) return '';
         key.value = '';
         if (view.isConnected) detail('funpay');
@@ -361,6 +384,7 @@
         await (await funpayStore()).remove(user, 'github');
         if (curUser?.id !== user) return;
         delete connections.github;
+        connectionChanged(user, 'github');
         detail('github');
       })));
     } else {
@@ -377,6 +401,7 @@
         if (!view.isConnected || curUser?.id !== user) return;
         connections.github = saved;
         token.value = '';
+        connectionChanged(user, 'github');
         detail('github');
       }), true));
     }
@@ -396,6 +421,7 @@
       account.querySelector('.hm-plugin-actions').append(button('Отключить', () => {
         delete connections.gmail;
         window.google?.accounts?.oauth2?.revoke(credentials.token, () => {});
+        connectionChanged(user, 'gmail');
         detail('gmail');
       }));
     }
@@ -416,6 +442,7 @@
               const data = await call('gmail.profile', {}, response.access_token);
               if (!view.isConnected || curUser?.id !== user) return;
               connections.gmail = { token: response.access_token, email: data.email, expires: Date.now() + 1000 * (Number(response.expires_in) || 3600) };
+              connectionChanged(user, 'gmail');
               detail('gmail');
             } catch (error) { status.textContent = error.message; }
           },
@@ -443,6 +470,7 @@
           try { localStorage.removeItem('hm-tg-linked:' + user); } catch {}
           delete connections.telegram;
           if (!revoked) toast('Сессия удалена из браузера. Проверь активные сеансы в Telegram.');
+          connectionChanged(user, 'telegram');
           detail('telegram');
         })));
         return;
@@ -491,6 +519,7 @@
           if (controller.signal.aborted || !view.isConnected || curUser?.id !== user) return;
           try { localStorage.setItem('hm-tg-linked:' + user, '1'); } catch {}
           connections.telegram = { connected: true };
+          connectionChanged(user, 'telegram');
           detail('telegram');
         } catch (error) {
           if (controller.signal.aborted || /AUTH_USER_CANCEL/.test(error.message)) return 'Подключение отменено.';
@@ -527,16 +556,17 @@
       if (write && getSettings()['hmPluginWrite_' + id] === false) throw Error('Изменения отключены в настройках ' + plugins[id].title + '.');
       const disconnected = () => Object.assign(Error('Подключи ' + plugins[id].title + ' в настройках плагинов.'), { pluginId: id });
       if (id === 'funpay') {
-        return { invoke: async (action, args) => {
-          if (action.startsWith('funpay.automation.')) {
-            if (curUser?.id !== user) throw Error('Сессия HarmonyAI изменилась.');
-            return call(action, args);
-          }
+        return { readiness: () => serverStatus(user, true), invoke: async (action, args, expectedSeller) => {
           const saved = await restoreFunPay(user);
           if (curUser?.id !== user) throw Error('Сессия HarmonyAI изменилась.');
+          if (expectedSeller && saved?.account !== expectedSeller) throw Error('Профиль FunPay изменился. Подтверди действие заново.');
+          if (write && getSettings().hmPluginWrite_funpay === false) throw Error('Изменения отключены в настройках FunPay.');
+          if (action.startsWith('funpay.automation.')) {
+            return call(action, { ...args, shared: !!saved?.shared, expectedSeller }, saved?.shared ? saved.token : undefined);
+          }
           if (!saved) throw disconnected();
           if (getSettings().hmPluginWrite_funpay === false) throw Error('Изменения отключены в настройках FunPay.');
-          return call(action, args, saved.token);
+          return call(action, { ...args, shared: !!saved.shared, expectedSeller }, saved.token);
         } };
       }
       if (id === 'github') await restoreGitHub(user).catch(() => {});
