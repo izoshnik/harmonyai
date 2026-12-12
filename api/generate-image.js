@@ -1,10 +1,12 @@
 import { hasProAccess, requireUser } from '../lib/auth.js';
+import { attachChatJob } from '../lib/chat-jobs.js';
+import { imageQueue } from '../lib/generation-queue.js';
 import { utilityChat } from '../lib/ai-tasks.js';
 import { logRequest, reportError, serviceErrorText, isBlockedProfile, BLOCKED_MESSAGE, allowsTextLogging } from '../lib/observe.js';
 /* 150 с: gpt-image иногда рисует 40–70 секунд. При 60 с первая модель съедала
    всё время, и до запасных дело не доходило («closerouter timed out»). */
 export const config = {
-  maxDuration: 150
+  maxDuration: 300
 };
 
 import { PRO_IMAGE_MODEL, FREE_IMAGE_MODEL, UTILITY_MODEL, envModel, utilityEndpoint, utilityModel, providerBaseUrl } from '../lib/models.js';
@@ -611,6 +613,7 @@ async function uploadImageToStorage(base64, mime, userId) {
 /* ---------- Handler ---------- */
 
 export default async function handler(req, res) {
+  let release;
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -629,6 +632,9 @@ export default async function handler(req, res) {
   try {
     const user=await requireUser(req,res);if(!user)return;const userId=user.id;errUser=userId;
     const { prompt, model, image, mode } = req.body || {};
+    if (req.body?.durable === true && !req.body.temporary && req.body.jobId) {
+      attachChatJob(req, res, { jobId: req.body.jobId, userId });
+    }
     // Редактирование присланного фото (mode:'edit' + image: data URL).
     const editImage = mode === 'edit' || image ? parseImageDataUrl(image) : null;
     if ((mode === 'edit' || image) && !editImage) {
@@ -671,6 +677,8 @@ export default async function handler(req, res) {
     }
 
     // 4. Генерация
+    release = await imageQueue.acquire(userIsPro);
+    if (!release) return res.status(503).json({ error: { message: 'Очередь изображений переполнена. Повторите запрос через минуту.' } });
     let generated;
     try {
       if (editImage) {
@@ -711,5 +719,8 @@ export default async function handler(req, res) {
   } catch (error) {
     console.error('[generate-image] handler error:', compactErrorValue(error?.message, 500));
     return fail(500, compactErrorValue(error?.message, 800), { stage: 'handler' });
+  } finally {
+    release?.();
+    await res.__hmJob?.finished;
   }
 }

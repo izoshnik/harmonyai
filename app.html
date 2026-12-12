@@ -3778,7 +3778,7 @@ html:not([data-theme="light"]):not([data-theme="messenger"]) .msg-user{backgroun
       <div class="auth-switch">Уже зарегистрированы? <a href="#" onclick="toggleLoginHint();return false;">Войти</a></div>
       <div class="auth-hint" id="loginHint" style="display:none;"></div>
       <label class="auth-terms" id="authTermsWrap"><input type="checkbox" id="authTerms" onchange="hmTermsChanged()"><span>Я прочитал(а) и принимаю <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Условия использования</a>, <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Политику конфиденциальности</a> и <a href="/legal/ofera.html" target="_blank" rel="noopener noreferrer">Оферту</a></span></label>
-      <div class="auth-beta">Beta 0.8.131</div>
+      <div class="auth-beta">Beta 0.8.132</div>
     </div>
 
     <!-- Экран 2: Код подтверждения -->
@@ -3793,7 +3793,7 @@ html:not([data-theme="light"]):not([data-theme="messenger"]) .msg-user{backgroun
       <div class="auth-resend" id="btnResend" onclick="resendOTP()">Не пришел код? Отправить снова</div>
       <div class="auth-switch">Уже зарегистрированы? <a href="#" onclick="toggleLoginHint();return false;">Войти</a></div>
       <div class="auth-tos">Продолжая, вы соглашаетесь с <a href="/legal/privacy.html" target="_blank" rel="noopener noreferrer">Политикой Конфиденциальности</a> и <a href="/legal/terms.html" target="_blank" rel="noopener noreferrer">Условиями Пользователя</a> HarmonyAI</div>
-      <div class="auth-beta">Beta 0.8.131</div>
+      <div class="auth-beta">Beta 0.8.132</div>
     </div>
 
   </div>
@@ -7465,19 +7465,14 @@ async function openChat(id,opts){
   setChatRoute(id,!(opts&&opts.fromRoute));
   chatHistory=normalizeHistoryTimestamps(data.history||[],data.updated_at||messageNow());
   restoreRecentAttachmentsFromHistory(chatHistory);
-  {
-    // Черновик ответа, который сервер дописывал, пока вкладка была выгружена:
-    // старше 6 минут — дописывать уже нечего (пустой черновик убираем).
-    const lm=chatHistory[chatHistory.length-1];
-    if(lm&&lm.role==='assistant'&&lm.job&&!(Date.now()-Date.parse(lm.createdAt||0)<6*60*1000)){
-      delete lm.job;
-      if(!String(lm.content||'').trim())chatHistory.pop();
-    }
-  }
   const inner=document.getElementById('chatInner');inner.innerHTML='';
   chatHistory.forEach((m,idx)=>{
     const txt=typeof m.content==='string'?m.content:(Array.isArray(m.content)?m.content.find(c=>c.type==='text')?.text:'[фото]');
     if(m.role==='user')addUserBubble(txt,m.attachments||[],{createdAt:m.createdAt,historyIndex:idx});
+    else if(m.role==='assistant'&&m.job){
+      const shell=createAiBubbleShell({showActions:true,hiddenActions:true,createdAt:m.createdAt,historyIndex:idx});
+      hmResumeStoredJob(id,idx,shell).catch(()=>{});
+    }
     else if(m.video&&m.video.best){
       // Плеер онлайн-кинотеатра — пересобираем из сохранённого результата поиска.
       const shell=createAiBubbleShell({showActions:true,createdAt:m.createdAt,historyIndex:idx});
@@ -7549,10 +7544,6 @@ async function openChat(id,opts){
       if(m.thinking&&m.thinking.text)result.then(shell=>hmRestoreThinking(shell.msg,m.thinking));
     }
   });
-  {
-    const li=chatHistory.length-1,lm=chatHistory[li];
-    if(lm&&lm.role==='assistant'&&lm.job)hmResumeStoredJob(id,li);
-  }
   updateTrainingPillUI();
   renderChatList();
   /* История отрисована — прижимаем вид к последнему сообщению и сбрасываем
@@ -7716,7 +7707,9 @@ async function saveChatNow(title){
   // остаётся полным (для отображения превью), в сеть и в базу уходит только «худой» вариант.
   // keepImage:true — сохраняем URL сгенерированных картинок (не base64), чтобы восстановить их
   // при открытии чата; в модель URL не уходит (см. toWireHistory без флага в requestChatReplyLive).
-  const slimHistory=toWireHistory(chatHistory,{keepImage:true,forStorage:true});
+  const pending=hmPendingReplies.get(chatHistory);
+  const slimHistory=toWireHistory(hmHistoryWithDraft(chatHistory),{keepImage:true,forStorage:true});
+  if(pending)pending.saving=true;
   if(!curChatId){
     curChatId=generateChatId();
     // Название чата определяет ИИ по теме (maybeGenerateChatTitle), поэтому при создании
@@ -11512,7 +11505,17 @@ function toWireHistory(history,opts={}){
   const wire=history.map((m,i)=>{
     const base={role:m.role};
     if(forStorage)base.createdAt=m.createdAt||messageNow();
+    if(forStorage&&m.role==='assistant'&&m.job){
+      base.job=m.job;
+      if(m.imageJobs)base.imageJobs=m.imageJobs;
+      if(m.continuation)base.continuation=true;
+    }
     if(forStorage&&m.generatedFile)base.generatedFile=m.generatedFile;
+    if(forStorage&&m.role==='assistant'&&(m.videoStart||m.videoGenToken||m.videoGen)){
+      for(const field of ['videoStart','videoGenToken','videoGen','videoGenPrompt','videoGenAspect']){
+        if(m[field])base[field]=m[field];
+      }
+    }
     if(forStorage&&m.music)base.music=m.music;
     if(forStorage&&m.catalogMp3)base.catalogMp3=m.catalogMp3;
     if(forStorage&&m.video)base.video=m.video;
@@ -11733,7 +11736,39 @@ function hmSlimSources(list){
    поток ответа рвётся («Load failed», «Сервер слишком долго отвечает», ответ на
    полуслове). Сервер при этом дописывает ответ и сохраняет его по jobId.
    Вернулись во вкладку — поток молчит — дочитываем ответ с сервера. */
-const HM_JOB_POLL_MS=1500;
+const HM_JOB_POLL_MS=2000;
+const hmPendingReplies=new WeakMap();
+// Store only in history, never send a placeholder to the model.
+function hmHistoryWithDraft(history){
+  const pending=hmPendingReplies.get(history);
+  if(!pending||pending.tail!==history.at(-1))return history;
+  return history.slice(0,pending.index).concat(pending.draft);
+}
+function hmBeginReply(ids,prefix='',images=false){
+  if(hmTempChat||!curUser)return null;
+  const history=chatHistory,tail=history.at(-1);
+  const continuation=!!prefix&&tail?.role==='assistant';
+  const draft={role:'assistant',content:prefix,job:ids[0],createdAt:messageNow()};
+  if(continuation)draft.continuation=true;
+  if(images)draft.imageJobs=ids;
+  const pending={history,tail,index:history.length-Number(continuation),draft,owner:curUser.id,chatId:curChatId};
+  hmPendingReplies.set(history,pending);
+  // A queued save of the user turn normally already includes this marker.
+  // Regeneration and continuation need their own save.
+  queueMicrotask(()=>{
+    if(!pending.saving&&history===chatHistory&&hmPendingReplies.get(history)===pending)saveChat().catch(()=>{});
+    if(history===chatHistory)pending.chatId=curChatId;
+  });
+  return pending;
+}
+function hmEndReply(pending,discard=false){
+  if(!pending||hmPendingReplies.get(pending.history)!==pending)return;
+  hmPendingReplies.delete(pending.history);
+  if(discard&&pending.owner===curUser?.id){
+    if(pending.history===chatHistory)saveChat().catch(()=>{});
+    else if(pending.chatId)hmSaveHistoryTo(pending.chatId,pending.history);
+  }
+}
 let hmLiveJob=null; // запрос, поток которого сейчас читается
 let hmHiddenAt=0;
 function hmNewJob(){
@@ -11765,94 +11800,126 @@ function hmJobDelete(job){
   hmAuthHeaders().then(h=>fetch(hmJobUrl(job.id),{method:'DELETE',headers:h,keepalive:true,credentials:'omit'})).catch(()=>{});
 }
 async function hmJobFetch(id){
-  const r=await fetch(hmJobUrl(id),{method:'GET',headers:await hmAuthHeaders(),cache:'no-store',credentials:'omit'});
-  if(!r.ok)return {status:r.status===401?'auth':'missing'};
-  return r.json().catch(()=>({status:'missing'}));
+  const r=await fetch(hmJobUrl(id),{method:'GET',headers:await hmAuthHeaders(),cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(10000)});
+  if(!r.ok)return {status:'retry'};
+  return r.json();
+}
+// Read-only reconnect. Never POST the prompt again after an accepted request.
+async function hmPollReply(id,active,onProgress){
+  let misses=0,failures=0,seen=false,delay=HM_JOB_POLL_MS;
+  while(active()){
+    const data=await hmJobFetch(id).catch(()=>null);
+    if(!active())break;
+    if(data?.status==='running'){
+      seen=true;failures=misses=0;
+      onProgress?.(data);
+      delay=Math.min(delay+500,5000);
+    }else if(['done','lost','error'].includes(data?.status)){
+      return data;
+    }else if(data?.status==='missing'){
+      if(++misses>=(seen?3:6))return null;
+    }else{
+      if(navigator.onLine!==false&&++failures>10)return {status:'retry'};
+      delay=Math.min(10000,delay*2);
+    }
+    await new Promise(resolve=>setTimeout(resolve,delay));
+  }
+  return null;
 }
 /* Дочитать ответ с сервера в msgEl. Возвращает {text,truncated,sources} или
    null, если сервер этот запрос не сохранил (тогда работает старая логика). */
 async function hmResumeJob(job,msgEl,actionsEl,prefixText){
-  if(!job||!job.id)return null;
+  if(!job?.durable)return null;
   const ctl=new AbortController();
   activeAbortController=ctl;
-  const t0=Date.now();
-  let shown=null,seen=false;
-  while(Date.now()-t0<6*60*1000){
-    if(ctl.signal.aborted){hmJobDelete(job);throw new Error('Генерация остановлена');}
-    let j=null;
-    try{j=await hmJobFetch(job.id);}catch(e){j=null;}
-    if(ctl.signal.aborted){hmJobDelete(job);throw new Error('Генерация остановлена');}
-    if(j&&j.status&&j.status!=='missing'&&j.status!=='auth'){
-      seen=true;
-      const text=normalizeReplyNotation(String(j.text||''));
-      if(text&&text!==shown){
-        // Печать оборванного потока останавливаем, только когда есть чем её заменить.
-        if(shown===null){try{if(typeof activeStreamStop==='function')activeStreamStop();}catch(_){}activeStreamStop=null;}
-        hideTyping();
-        if(j.reasoningMs!=null)try{endReasoningBlock(msgEl,j.reasoningMs,false);}catch(_){}
-        else try{finalizeReasoningTrace(msgEl);}catch(_){}
-        try{finalizeSearchTrace(msgEl);}catch(_){}
-        msgEl.classList.remove('is-streaming');
-        try{renderMd(msgEl,prefixText+text);}catch(_){msgEl.textContent=prefixText+text;}
-        msgEl.dataset.raw=prefixText+text;
-        shown=text;
-        try{scrollChat();}catch(_){}
-      }
-      if(j.status==='done'||j.status==='lost'){
-        hideTyping();
-        try{hmFinalizeLiveReasoning();}catch(_){}
-        if(Array.isArray(j.sources)&&j.sources.length)msgEl._searchSources=j.sources;
-        hmJobDelete(job);
-        if(!shown)return null;
-        setMessageActionsVisible(actionsEl,true);
-        return {text:prefixText+shown,truncated:j.status==='lost'||Boolean(j.truncated),sources:hmSlimSources(j.sources)};
-      }
-      if(j.status==='error'){
-        hmJobDelete(job);
-        if(shown){setMessageActionsVisible(actionsEl,true);return {text:prefixText+shown,truncated:true};}
-        throw Object.assign(new Error(j.error?.message||'Ошибка потоковой генерации'),{hmServerErr:true});
-      }
-    }else if(!seen&&(Date.now()-t0>9000)){
-      // Сервер не сохранил запрос (не дошёл до него или таблицы ещё нет).
-      return null;
-    }
-    await new Promise(r=>setTimeout(r,HM_JOB_POLL_MS));
-  }
-  return shown?{text:prefixText+shown,truncated:true}:null;
-}
-/* Страница перезагрузилась, пока ИИ писал ответ (телефон выгрузил вкладку):
-   в истории остался черновик с job — дописываем его с сервера. */
-async function hmResumeStoredJob(chatId,idx){
-  const m=chatHistory[idx];
-  if(!m||!m.job)return;
-  const msgs=document.querySelectorAll('#chatInner .msg-ai-wrap .msg-ai');
-  const el=msgs[msgs.length-1];
-  if(el&&!String(m.content||'').trim())el.innerHTML='<span class="hm-resume-wait">'+escapeHtml(hmT('Дописываю ответ…'))+'</span>';
-  const t0=Date.now();
-  let shown=String(m.content||'');
-  while(Date.now()-t0<5*60*1000){
-    if(curChatId!==chatId||chatHistory[idx]!==m)return;
-    let j=null;try{j=await hmJobFetch(m.job);}catch(e){}
-    if(!j||j.status==='missing'||j.status==='auth'){
-      if(el&&!shown.trim())el.innerHTML='';
-      delete m.job;hmSaveHistoryTo(chatId,chatHistory).catch(()=>{});return;
-    }
+  let shown='';
+  function display(j){
     const text=normalizeReplyNotation(String(j.text||''));
-    if(text&&text!==shown&&el){shown=text;try{renderMd(el,text);}catch(_){el.textContent=text;}el.dataset.raw=text;}
-    if(j.status!=='running'){
-      if(text){m.content=text;if(j.status==='done'&&!j.truncated)delete m.stopped;}
-      if(Array.isArray(j.sources)&&j.sources.length){m.sources=hmSlimSources(j.sources);try{hmAddSourcesPill(el&&el.closest('.msg-ai-wrap'),j.sources);}catch(_){}}
-      const jid=m.job;delete m.job;
-      hmJobDelete({id:jid});
-      await hmSaveHistoryTo(chatId,chatHistory).catch(()=>{});
-      return;
-    }
-    await new Promise(r=>setTimeout(r,HM_JOB_POLL_MS*2));
+    if(!text||text===shown)return;
+    if(!shown){try{activeStreamStop?.();}catch(_){}activeStreamStop=null;}
+    hideTyping();
+    try{finalizeReasoningTrace(msgEl);finalizeSearchTrace(msgEl);}catch(_){}
+    msgEl.classList.remove('is-streaming');
+    try{renderMd(msgEl,prefixText+text);}catch(_){msgEl.textContent=prefixText+text;}
+    msgEl.dataset.raw=prefixText+text;
+    shown=text;
+    scrollChat();
   }
+  const j=await hmPollReply(job.id,()=>!ctl.signal.aborted,display);
+  if(ctl.signal.aborted){hmJobDelete(job);throw new Error('Генерация остановлена');}
+  if(!j)return null;
+  if(j.status==='retry')throw Object.assign(new Error('Не удалось восстановить связь. Откройте чат снова, чтобы получить ответ.'),{pending:true});
+  display(j);
+  if(!shown)throw Object.assign(new Error(j.error?.message||'Генерация прервалась на сервере.'),{hmServerErr:true});
+  if(j.sources?.length)msgEl._searchSources=j.sources;
+  setMessageActionsVisible(actionsEl,true);
+  return {text:prefixText+shown,truncated:j.status!=='done'||Boolean(j.truncated),sources:hmSlimSources(j.sources)};
+}
+async function hmResumeStoredJob(chatId,idx,shell){
+  const history=chatHistory,m=history[idx],el=shell.msg;
+  const active=()=>curChatId===chatId&&chatHistory===history&&history[idx]===m;
+  const prefix=m.continuation?String(m.content||''):'';
+  const display=j=>{
+    if(!j.text)return;
+    const text=prefix+normalizeReplyNotation(j.text);
+    if(el.dataset.raw===text)return;
+    try{renderMd(el,text);}catch(_){el.textContent=text;}
+    el.dataset.raw=text;
+  };
+  el.textContent=prefix||hmT('Дописываю ответ…');
+  const images=Array.isArray(m.imageJobs);
+  const ids=images?m.imageJobs.slice(0,4):[m.job];
+  const jobs=await Promise.all(ids.map(id=>hmPollReply(id,active,images?null:display)));
+  if(!active())return;
+  if(jobs.some(j=>j?.status==='retry')){
+    el.textContent=el.dataset.raw||'Нет связи. Откройте чат снова, чтобы получить ответ.';
+    return;
+  }
+  const j=jobs[0],jobId=m.job;
+  const urls=images?jobs.filter(x=>x?.status==='done'&&/^https:\/\//i.test(x.text)).map(x=>x.text):[];
+  let video=null;
+  if(m.videoStart&&j?.status==='done'){try{video=JSON.parse(j.text);}catch(_){}}
+  if(video?.token){
+    m.videoGenToken=video.token;m.videoGenAspect=video.aspect;m.content='[Видео создаётся]';
+    hmVideoGenWaiting(shell);
+  }else if(urls.length){
+    m.image=urls[0];m.images=urls;m.content='[Изображения: '+urls.join(', ')+']';
+    el.textContent='';appendImagesToShell(el,urls);attachImageMessageActions(shell,imagePromptFromHistory(m));
+  }else if(!images&&!m.videoStart&&j?.text){
+    display(j);m.content=el.dataset.raw;
+    if(j.status==='done')await maybeHandleFileDirective(m.content,el,idx,history);
+    if(j.sources?.length){m.sources=hmSlimSources(j.sources);hmAddSourcesPill(shell.wrap,j.sources);}
+    if(j.status!=='done'||j.truncated){m.stopped=true;showContinueButton(shell.wrap,el,shell.actions);}
+  }else{
+    m.content=prefix||j?.error?.message||'Ответ не сохранился на сервере. Можно повторить запрос.';
+    el.textContent=m.content;
+  }
+  if(!active())return;
+  delete m.job;delete m.imageJobs;delete m.continuation;delete m.videoStart;
+  if(!video?.token)setMessageActionsVisible(shell.actions,true);
+  // A different tab may already have saved the final answer or more turns.
+  const snapshot=toWireHistory(hmHistoryWithDraft(history),{keepImage:true,forStorage:true});
+  await sb.from('chats').update({history:snapshot}).eq('id',chatId).eq('user_id',curUser.id)
+    .eq('history->'+idx+'->>job',jobId).is('history->'+snapshot.length,null);
+  if(video?.token&&active())hmPollVideoGen(shell,m,video.token);
 }
 async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText='',opts={}){
   activeAbortController=new AbortController();
   const hmJob=hmNewJob();
+  const controller=activeAbortController;
+  const pending=hmBeginReply([hmJob.id],prefixText);
+  hmJob.durable=!!pending;
+  let discard=false;
+  try{
+    return await hmReadReply(hmJob,controller,msgEl,actionsEl,extraMessages,prefixText,opts);
+  }catch(error){
+    discard=!error.pending;
+    throw error;
+  }finally{
+    hmEndReply(pending,discard);
+  }
+}
+async function hmReadReply(hmJob,controller,msgEl,actionsEl,extraMessages,prefixText,opts){
   const payload={
     messages:[{role:'system',content:buildSystem()},...toWireHistory(chatHistory),...extraMessages],
     model:curModel,
@@ -11866,7 +11933,8 @@ async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText=
     // чтобы не вставлять новый блок «Просмотрел сайты» в середину ответа.
     webSearch:opts.noSearch?'off':webSearchMode,
     trainingMode:Boolean(trainingMode&&hasTrainingAccess()),
-    jobId:hmJob.id,
+    jobId:hmJob.durable?hmJob.id:undefined,
+    durable:hmJob.durable,
     memoryFromClient:Boolean(window.HmMemory&&(getSettings().memRecall!==false)),
     userId:curUser?.id||null,
     userEmail:curUser?.email||null
@@ -11884,7 +11952,7 @@ async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText=
     const endpoint=endpoints[i];
     try{
       const res=await withTimeout(
-        fetch(endpoint,{method:'POST',headers:authHeaders,body:JSON.stringify(payload),cache:'no-store',credentials:'omit',signal:activeAbortController.signal}),
+        fetch(endpoint,{method:'POST',headers:authHeaders,body:JSON.stringify(payload),cache:'no-store',credentials:'omit',signal:controller.signal}),
         CHAT_TIMEOUT_MS,
         'Сервер слишком долго отвечает'
       );
@@ -12030,8 +12098,7 @@ async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText=
                 if(!fullFinal.trim())fullFinal=normalizeReplyNotation(msgEl.dataset.raw||msgEl.textContent||'');
                 if(!fullFinal.trim())fullFinal='Не удалось получить полный ответ от модели. Попробуйте ещё раз.';
                 if(hmLiveJob===hmJob)hmLiveJob=null;
-                // Длинный ответ сервер успел сохранить — запись больше не нужна.
-                if(Date.now()-hmJob.startedAt>2500)hmJobDelete(hmJob);
+                // The record is retained until TTL cleanup, including during local typing.
                 const finalText=await typer.complete(fullFinal);
                 setMessageActionsVisible(actionsEl,true);
                 return {text:finalText,truncated:Boolean(payloadChunk.truncated),sources:hmSlimSources(msgEl._searchSources)};
@@ -12046,6 +12113,7 @@ async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText=
            соединение оборвали (телефон, прокси), а сервер, скорее всего, ещё
            пишет: дочитываем ответ с сервера. */
         {
+          if(controller.signal.aborted)throw new Error('Генерация остановлена');
           const resumed=await hmResumeJob(hmJob,msgEl,actionsEl,prefixText);
           if(resumed)return resumed;
         }
@@ -12071,17 +12139,18 @@ async function requestChatReplyLive(msgEl,actionsEl,extraMessages=[],prefixText=
       return {text:streamed?.text||reply,truncated:false};
     }catch(e){
       if(hmLiveJob===hmJob)hmLiveJob=null;
-      if(e?.name==='AbortError'){hmJobDelete(hmJob);throw new Error('Генерация остановлена');}
+      if(controller.signal.aborted||e.message==='Генерация остановлена'){hmJobDelete(hmJob);throw new Error('Генерация остановлена');}
+      if(e.pending)throw e;
       lastError=e;
       const msg=String(e?.message||'').toLowerCase();
       /* Связь оборвалась (вкладка была в фоне, сеть пропала), а сервер
          продолжал писать ответ: дочитываем его, а не показываем ошибку. */
       const netLike=e?.hmStall||msg.includes('load failed')||msg.includes('failed to fetch')||msg.includes('network')||msg.includes('слишком долго')||msg.includes('оборвался');
-      if(netLike&&!e?.hmServerErr&&!e?.limitScope&&(!hmJob.http||hmJob.http===200)){
-        try{activeAbortController.abort();}catch(_){}
+      if((netLike||e?.name==='AbortError'||e instanceof TypeError)&&hmJob.durable&&!e?.hmServerErr&&!e?.limitScope&&(!hmJob.http||hmJob.http===200)){
+        controller.abort();
         const resumed=await hmResumeJob(hmJob,msgEl,actionsEl,prefixText);
         if(resumed)return resumed;
-        activeAbortController=new AbortController();
+        if(!streamStarted)throw e;
       }
       // Стрим уже шёл — не начинаем ответ заново. Возвращаем то, что успело
       // прийти (пусть даже пусто): дальше autoContinueIfNeeded дотолкает
@@ -12686,9 +12755,10 @@ function hmVideoGenWaiting(shell){
 }
 async function hmPollVideoGen(shell,note,token){
   hmVideoGenWaiting(shell);
-  const started=Date.now();
+  let delay=5000;
   for(;;){
-    await new Promise(r=>setTimeout(r,5000));
+    await new Promise(r=>setTimeout(r,delay));
+    delay=Math.min(30000,delay+1000);
     if(!shell.wrap.isConnected)return; // ушли в другой чат — допросим при следующем открытии
     let d=null;
     try{d=await hmVideoGenCall({action:'status',token});}catch(e){d=null;}
@@ -12700,8 +12770,8 @@ async function hmPollVideoGen(shell,note,token){
       hmRenderGenVideo(shell,d.url,note.videoGenAspect);
       return;
     }
-    if(d&&d.status==='failed'||Date.now()-started>10*60*1000){
-      const msg=(d&&d.message)||'video generation timed out on client (10 min)';
+    if(d?.status==='failed'){
+      const msg=d.message||'Не удалось создать видео.';
       delete note.videoGenToken;note.content=d&&d.code?'[Видео не создано]':msg;saveChat().catch(()=>{});
       if(d&&d.message&&!d.code&&/правилам/.test(d.message))renderMd(shell.msg,msg);
       else hmRenderChatError(shell.msg,msg,{where:'video_gen',retry:false});
@@ -12718,8 +12788,16 @@ async function handleVideoGeneration(text){
   hmVideoGenWaiting(shell);
   setGeneratingState(true);
   let d=null;
-  try{d=await hmVideoGenCall({action:'start',prompt:text});}catch(e){d={message:'Нет соединения с сервером. Попробуйте ещё раз.'};}
-  finally{setGeneratingState(false);}
+  const id=hmNewJob().id,pending=hmBeginReply([id]);
+  if(pending)Object.assign(pending.draft,{videoStart:true,videoGenPrompt:text.slice(0,300)});
+  try{
+    d=await hmVideoGenCall({action:'start',prompt:text,durable:!!pending,jobId:pending?id:undefined});
+  }catch(e){
+    const j=pending&&await hmPollReply(id,()=>shell.wrap.isConnected);
+    if(j?.status==='done')d={ok:true,...JSON.parse(j.text)};
+    else d={message:j?.error?.message||'Нет соединения с сервером. Попробуйте ещё раз.'};
+  }finally{hmEndReply(pending);setGeneratingState(false);}
+  if(pending&&pending.history!==chatHistory)return;
   const note={role:'assistant',content:'',createdAt:messageNow(),videoGenPrompt:text.slice(0,300),videoGenAspect:(d&&d.aspect)||'16:9'};
   if(d&&d.limit){
     note.content=d.message||'Лимит видео исчерпан.';
@@ -12777,10 +12855,10 @@ async function hmRequestOneImage(payload,signal){
       if(!data?.image)throw new Error('Сервер не вернул изображение');
       return data.image;
     }catch(e){
-      if(e?.name==='AbortError')throw new Error('Генерация остановлена');
+      if(signal.aborted)throw new Error('Генерация остановлена');
       lastError=e;
       const msg=String(e?.message||'').toLowerCase();
-      if(!e.limit&&i<endpoints.length-1&&(msg.includes('failed to fetch')||msg.includes('load failed')||msg.includes('network')))continue;
+      if(!payload.durable&&!e.limit&&i<endpoints.length-1&&(msg.includes('failed to fetch')||msg.includes('load failed')||msg.includes('network')))continue;
       throw e;
     }
   }
@@ -12809,17 +12887,24 @@ async function handleImageGeneration(promptText,opts={}){
   if(prompts.length)shell.wrap.dataset.imgPrompts=JSON.stringify(prompts);
   shell.wrap.classList.add('img-pending');
   try{attachImageMessageActions(shell,promptText);}catch(e){}
+  const ids=Array.from({length:count},()=>hmNewJob().id);
+  const pending=hmBeginReply(ids,'',true);
+  let completed=false;
   const payloadFor=(i)=>{
-    const p={prompt:prompts[i]||promptText,userId:curUser?.id||null,model:curModel};
+    const p={prompt:prompts[i]||promptText,userId:curUser?.id||null,model:curModel,durable:!!pending,jobId:pending?ids[i]:undefined};
     if(opts.image){p.image=opts.image;p.mode='edit';}
     return p;
   };
-  /* Сбой одной картинки (таймаут, ошибка шлюза) — ещё одна попытка, только
-     для неё; лимит и остановка не повторяются. */
-  const oneImage=(i)=>hmRequestOneImage(payloadFor(i),signal).catch((e)=>{
-    if(signal.aborted||e?.limit||/остановлена|модерац|правил|недопуст/i.test(String(e?.message||'')))throw e;
-    return hmRequestOneImage(payloadFor(i),signal);
-  });
+  const oneImage=async i=>{
+    try{return await hmRequestOneImage(payloadFor(i),signal);}
+    catch(e){
+      if(signal.aborted||e.limit||!pending)throw e;
+      const j=await hmPollReply(ids[i],()=>!signal.aborted);
+      if(j?.status==='done'&&/^https:\/\//i.test(j.text))return j.text;
+      if(j?.status==='retry')completed=true; // keep the draft for the next visit
+      throw e;
+    }
+  };
   try{
     const settled=await Promise.allSettled(Array.from({length:count},(_,i)=>oneImage(i)));
     if(signal.aborted)throw new Error('Генерация остановлена');
@@ -12851,12 +12936,19 @@ async function handleImageGeneration(promptText,opts={}){
     const what=opts.image?'Отредактировано фото':(urls.length>1?'Сгенерировано '+urls.length+' изображения':'Сгенерировано изображение');
     const note={role:'assistant',content:'['+what+' по запросу: «'+promptText+'». '+(urls.length>1?'Адреса картинок для вставки в документ или презентацию: '+urls.join(' , '):'Адрес картинки для вставки в документ или презентацию: '+urls[0])+']',image:urls[0],createdAt:messageNow()};
     if(urls.length>1)note.images=urls;
-    chatHistory.push(note);
-    await saveChat();
+    completed=true;
+    if(pending&&pending.history!==chatHistory){
+      pending.history.push(note);
+      if(pending.owner===curUser?.id)await hmSaveHistoryTo(pending.chatId,pending.history);
+    }else{
+      chatHistory.push(note);
+      await saveChat();
+    }
   }catch(e){
     hideTyping();
     shell.wrap.classList.remove('img-pending');
     if(e.message==='Генерация остановлена'){
+      if(pending)ids.forEach(id=>hmJobDelete({id}));
       shell.wrap.remove();
     }else{
       shell.wrap.querySelector('.msg-actions')?.remove();
@@ -12864,6 +12956,7 @@ async function handleImageGeneration(promptText,opts={}){
       else hmRenderChatError(shell.msg,e.message,{where:'image',onRetry:()=>{shell.wrap.remove();handleImageGeneration(promptText,opts);}});
     }
   }finally{
+    hmEndReply(pending,!completed);
     activeAbortController=null;
     activeStreamStop=null;
     setGeneratingState(false);
@@ -14390,35 +14483,18 @@ async function hmMusicBlurb(shell,intent,payload,note,userText,question){
 async function hmSaveHistoryTo(chatId,hist){
   if(!curUser||!chatId||!Array.isArray(hist))return;
   try{
-    await sb.from('chats').update({history:toWireHistory(hist,{keepImage:true,forStorage:true}),updated_at:new Date().toISOString()}).eq('id',chatId).eq('user_id',curUser.id);
+    const owner=curUser.id;
+    await hmSaveChain;
+    if(curUser?.id!==owner)return;
+    await sb.from('chats').update({history:toWireHistory(hist,{keepImage:true,forStorage:true}),updated_at:new Date().toISOString()}).eq('id',chatId).eq('user_id',owner);
   }catch(e){console.warn('background chat save failed',e);}
 }
-/* Страница уходит в фон или закрывается посреди ответа (на телефоне — при каждом
-   сворачивании браузера). Раньше после возврата/перезагрузки в чате оставался
-   только вопрос. Теперь в базу пишется снимок с уже полученной частью ответа;
-   если ответ дойдёт до конца, обычное сохранение перезапишет снимок полным текстом. */
-function hmSnapshotPartialReply(){
-  try{
-    if(!isGenerating||!curUser||!curChatId)return;
-    const el=[...document.querySelectorAll('#chatInner .msg-ai-wrap .msg-ai')].pop();
-    const partial=String(el?.dataset.raw||'').replace(/```\s*harmony-file[\s\S]*$/i,'').trim();
-    // Сервер дописывает ответ (job) — черновик сохраняем даже пустым, чтобы
-    // после перезагрузки вкладки было куда дописать.
-    const job=hmLiveJob&&hmLiveJob.chatId===curChatId?hmLiveJob.id:null;
-    if(!partial&&!job)return;
-    const last=chatHistory[chatHistory.length-1];
-    if(!last||last.role!=='user')return;
-    const draft={role:'assistant',content:partial,stopped:true,createdAt:messageNow()};
-    if(job)draft.job=job;
-    hmSaveHistoryTo(curChatId,chatHistory.concat([draft]));
-  }catch(e){}
-}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')hmSnapshotPartialReply();});
-window.addEventListener('pagehide',hmSnapshotPartialReply);
 async function runAssistantReply(displayText){
   // Чат, к которому относится этот ответ. Если пользователь переключится на другой
   // чат, chatHistory станет другим массивом — ответ уйдёт в свой чат, а не в открытый.
-  const ctxHistory=chatHistory,ctxChatId=curChatId;
+  const ctxHistory=chatHistory;
+  let ctxChatId=curChatId;
+  if(!ctxChatId&&!hmTempChat)queueMicrotask(()=>{if(chatHistory===ctxHistory)ctxChatId=curChatId;});
   const switchedAway=()=>chatHistory!==ctxHistory;
   const hasImg=chatHistory.length>1&&Array.isArray(chatHistory[chatHistory.length-1]?.attachments)&&chatHistory[chatHistory.length-1].attachments.some(a=>a.kind==='image');
   const hasDoc=chatHistory.length>1&&Array.isArray(chatHistory[chatHistory.length-1]?.attachments)&&chatHistory[chatHistory.length-1].attachments.some(a=>a.kind==='document');
@@ -15992,7 +16068,7 @@ function renderAbout(){
       <div class="stp-about-hero">
         <div class="stp-about-logo"><svg width="26" height="26" viewBox="0 0 64 64"><path d="M18 14h8v18h12V14h8v36h-8V39H26v11h-8z" fill="currentColor"/></svg></div>
         <div class="stp-about-name">HarmonyAI</div>
-        <div class="stp-about-ver">Beta 0.8.131</div>
+        <div class="stp-about-ver">Beta 0.8.132</div>
       </div>
       <div class="stp-row" onclick="hmOpenDoc('/legal/privacy.html')" role="link" tabindex="0">
         <div class="stp-row-label"><div class="stp-row-title">Политика конфиденциальности</div></div>
