@@ -2,7 +2,32 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { automateListing, funpayWorker, managedTitle, matchesDelivery, openFunPay, pollFunPayAccount, renderFunPayTemplate, sealFunPay, selectFunPayReply } from '../lib/funpay-automation.js';
 import { parseOrder, parseSaleIds, publicPresence } from '../lib/funpay-events.js';
-import { manageAutomation } from '../lib/funpay-automation.js';
+import { manageAutomation, selectReviewReply } from '../lib/funpay-automation.js';
+
+test('public replies use exact star rating, fallback and exclude hidden or answered reviews', () => {
+  const rules = { review: 'Оценка $stars' };
+  for (let rating = 1; rating <= 5; rating++) {
+    const order = review => parseOrder({ ...providerOrder, review: { hidden: false, rating, ...review } }, '8', 'HAG0022');
+    assert.equal(selectReviewReply(order(), rules), 'Оценка ' + rating);
+    rules['review' + rating] = 'Спасибо за $stars!';
+    assert.equal(selectReviewReply(order(), rules), 'Спасибо за ' + rating + '!');
+    for (const invalid of [{hidden:true}, {reply:'Уже ответили'}, {rating:0}, {rating:2.5}]) {
+      assert.equal(selectReviewReply(order(invalid), rules), '');
+    }
+  }
+});
+
+test('Russian commands, first contact, unknown command and buyer-specific order lookup', () => {
+  const rules = { first:'Привет!', message:'На связи', unknown:'Нет $command', '!мой-заказ':'Доступно: $commands' };
+  const orders = [{buyer:'19', id:'ABC01', state:'paid'}, {buyer:'19', id:'DEF02', state:'closed'}, {buyer:'20', id:'GHI03', state:'paid'}];
+  const reply = (text, first=false) => selectFunPayReply({text,buyer:'19'}, orders, rules, first);
+  assert.equal(reply('Здравствуйте', true), 'Привет!');
+  assert.equal(reply('Здравствуйте'), 'На связи');
+  assert.match(reply('  !МОЙ-Заказ  ', true), /!мой-заказ/);
+  assert.equal(reply('!несуществующая'), 'Нет !несуществующая');
+  assert.match(reply('!order #def02'), /DEF02/);
+  assert.doesNotMatch(reply('!order GHI03'), /ABC01|GHI03/);
+});
 
 const owner = 'bb29ede0-8c36-4c4b-8cad-efbedca35d58';
 
@@ -23,6 +48,14 @@ test('one seller has a single automation owner even with two verified sessions a
       const seller = options.headers.Cookie.includes(token) ? 8 : 9;
       return new Response(`<body data-app-data='{"userId":${seller},"csrf-token":"csrf"}'>`);
     }
+    if (url.pathname.endsWith('/rpc/funpay_set_rule')) {
+      const {p_owner,p_name,p_body} = JSON.parse(options.body);
+      assert.equal(p_owner, owner);
+      row.rules ||= {};
+      if (p_body === null) delete row.rules[p_name];
+      else row.rules[p_name] = p_body;
+      return Response.json(row.rules);
+    }
     if (options.method === 'POST' && race) {
       race = false;
       return Response.json({code:'23505'}, {status:409});
@@ -40,6 +73,15 @@ test('one seller has a single automation owner even with two verified sessions a
   const enable = () => manageAutomation('funpay.automation.enable', member, {token});
   const linked = await enable();
   assert.equal(linked.shared,true);
+  const save = args => manageAutomation('funpay.automation.rule', member, {shared:true, token, ...args});
+  const list = async () => (await manageAutomation('funpay.automation.rules', member, {shared:true, token})).rules;
+  await save({rule:'!ЦЕНА',reply:'100'});
+  await save({rule:'!цена',reply:'200'});
+  await save({rule:'review5',reply:'Спасибо за $stars!'});
+  assert.deepEqual((await list()).slice(-2), [{rule:'!цена',reply:'200'}, {rule:'review5',reply:'Спасибо за $stars!'}]);
+  await assert.rejects(save({rule:'review1',reply:'$order'}), /публичный/);
+  await save({rule:'!цена',remove:true});
+  assert.equal((await list()).some(r => r.rule === '!цена'), false);
   assert.doesNotMatch(JSON.stringify(linked), /token|credential|owner/);
   race = true;
   assert.equal((await enable()).shared,true);
@@ -232,6 +274,7 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
   const reviews = [];
   let state = 'paid';
   let chatMessage = 10;
+  let batch;
   const review = { text: 'Всё отлично', rating: 5, reply: '', hidden: false };
   t.mock.method(globalThis, 'fetch', async (address, options) => {
     const url = new URL(address);
@@ -270,7 +313,7 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
       return Response.json({ objects: [], response: { accepted: true } });
     }
     return Response.json({ objects: [{ type: 'chat_node', data: { node: { name: 'users-8-19', id: 33, silent: false }, messages: [
-      { author: 19, id: chatMessage, html: '<div class="chat-msg-text">!order</div>' },
+      ...(batch || [{ author: 19, id: chatMessage, html: '<div class="chat-msg-text">!order</div>' }]),
       { author: 8, id: chatMessage, html: '<div class="chat-msg-text">my own reply</div>' },
       ...(state === 'closed' ? [{ author: 0, id: 12, html: '<a href="/users/19/">Покупатель</a> подтвердил заказ <a href="/orders/HAG0022/">#HAG0022</a>' }] : [])
     ] } }] });
@@ -287,6 +330,19 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
   row.cursor = (await pollFunPayAccount(row, Date.now() + 6000)).cursor;
   assert.match(sent[2], /Оставьте отзыв.*HAG0022/);
   assert.deepEqual(reviews, ['Спасибо!']);
+  row.rules.first = 'Добро пожаловать';
+  row.rules['!цена'] = '100 рублей';
+  row.cursor.chats = {};
+  chatMessage = 14;
+  batch = ['Привет','!ЦЕНА','!help','Алло'].map((text,i) => ({
+    author:19, id:11+i, html:'<div class="chat-msg-text">' + text + '</div>'
+  })).reverse();
+  row.cursor = (await pollFunPayAccount(row, Date.now()+6000)).cursor;
+  assert.deepEqual(sent.slice(3), ['Добро пожаловать','100 рублей','Команды продавца: !help, !order, !цена.']);
+  chatMessage++;
+  batch.push({author:19,id:15,html:'<div class="chat-msg-text">Привет</div>'});
+  await pollFunPayAccount(row, Date.now()+6000);
+  assert.equal(sent.at(-1), 'Здравствуйте!');
 });
 
 test('server delivery links a disabled draft to encrypted stock before activation without native delivery fields', async t => {
