@@ -226,7 +226,7 @@
 
   function ruleTitle(name) {
     const labels = { first: 'Первое сообщение', message: 'Входящие сообщения', unknown: 'Неизвестная команда',
-      paid: 'После оплаты', confirmed: 'После подтверждения', refunded: 'После возврата', review: 'Публичный ответ на отзывы без отдельного правила' };
+      paid: 'После оплаты', confirmed: 'Личное сообщение после подтверждения покупателем', refunded: 'После возврата', review: 'Публичный ответ на отзывы без отдельного правила' };
     if (/^review[1-5]$/.test(name)) return 'Публичный ответ на отзыв · ' + name.slice(-1) + ' ★';
     return Object.hasOwn(labels, name) ? labels[name] : 'Команда ' + safe(name, 30);
   }
@@ -272,6 +272,8 @@
         args.stock && 'Автовыдача · ' + (args.reuseStock ? 'один материал для всех' :
           new Set(args.stock.split(/\r?\n/).map(x => x.trim()).filter(Boolean)).size + ' поз.'),
         args.rule && (job.rules || [args]).map(item => ruleTitle(item.rule) + ' · ' + (item.remove ? 'удалить' : item.reply)).join('\n\n'),
+        args.rule && (job.rules || [args]).some(item => !item.remove && /\$(product|order|stars)\b/.test(item.reply)) &&
+          'Подстановки при отправке\n$product — название товара из краткого описания\n$order — ссылка на заказ в личном сообщении\n$stars — оценка в отзыве',
         action === 'funpay.automation.online' && (args.enabled ?
           'Сервер будет опрашивать события FunPay даже при закрытом чате.' :
           'Обработка заказов и автовыдача продолжат работать.')
@@ -539,7 +541,7 @@
     }
     const context = !plugins.size || plugins.has('funpay') ? funpayContext(history) : null;
     const kind = followUp(task);
-    const ruleRequest = /(?:команд[ауые]|автоответ|первое сообщение|ответ[а-яё]* на отзыв|(?:^|\s)![а-яёa-z0-9_])/iu.test(task);
+    const ruleRequest = /(?:команд[ауые]|автоответ|первое сообщение|ответ[а-яё]* на отзыв|подтверждени[ияе] заказ|подтвердит заказ|(?:^|\s)![а-яёa-z0-9_])/iu.test(task);
     if (!plugins.size && ((context && (kind || ruleRequest)) || (funpayName.test(task) && ruleRequest))) plugins.add('funpay');
     const anchor = context?.requests[0]?.replace(explicit, '$1').trim();
     const title = anchor ? publicationTitle(task) : '';

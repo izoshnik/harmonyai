@@ -80,6 +80,7 @@ test('one seller has a single automation owner even with two verified sessions a
   await save({rule:'review5',reply:'Спасибо за $stars!'});
   assert.deepEqual((await list()).slice(-2), [{rule:'!цена',reply:'200'}, {rule:'review5',reply:'Спасибо за $stars!'}]);
   await assert.rejects(save({rule:'review1',reply:'$order'}), /публичный/);
+  await assert.rejects(save({rule:'review2',reply:'*ссылка на заказ*'}), /публичный/);
   await save({rule:'!цена',remove:true});
   assert.equal((await list()).some(r => r.rule === '!цена'), false);
   assert.doesNotMatch(JSON.stringify(linked), /token|credential|owner/);
@@ -180,6 +181,15 @@ test('delivery checks the authenticated seller, buyer chat, paid state and exact
   assert.equal(parseOrder({ ...providerOrder, chat: { node_name: 'users-8-20' } }, '8', 'HAG0022'), null);
 });
 
+test('order variables remove internal SKU and do not recursively expand the product name', () => {
+  const order = parseOrder(providerOrder, '8', 'HAG0022');
+  assert.equal(renderFunPayTemplate('«*Название товара из описания*» — *ссылка', {order}),
+    '«Шаблон заметок» — https://funpay.com/orders/HAG0022/');
+  assert.equal(renderFunPayTemplate('$product', {order:{...order,title:'Курс $order'}}), 'Курс $order');
+  assert.equal(renderFunPayTemplate('$product', {order:{...order,title:''}}), 'товар');
+  assert.equal(selectReviewReply({...order, review:true, rating:5}, {review5:'«$product» — $stars'}), '«Шаблон заметок» — 5');
+});
+
 test('only the buyer’s own order can be expanded into a reply, and command takes precedence', () => {
   const order = parseOrder(providerOrder, '8', 'HAG0022');
   assert.match(selectFunPayReply({ buyer: '19', text: '!order' }, [order], { message: 'Шаблон' }), /orders\/HAG0022\/.*оплачен/);
@@ -268,7 +278,8 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
   const encrypted = sealFunPay(owner, 'example-stock');
   assert.throws(() => openFunPay('other', encrypted));
   const row = { owner, seller_id: '8', credential: sealFunPay(owner, token), lease_id: 'lease',
-    cursor: null, rules: { message: 'Здравствуйте!', confirmed: 'Оставьте отзыв на заказ $order', review: 'Спасибо!' } };
+    cursor: null, rules: { message: 'Здравствуйте!', confirmed: 'Спасибо за подтверждение «$product»! Оставьте отзыв на заказ *ссылка', review: 'Спасибо за отзыв о «$product»!' } };
+  let buyerConfirmed = false;
   const taken = new Set();
   const sent = [];
   const reviews = [];
@@ -315,7 +326,7 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
     return Response.json({ objects: [{ type: 'chat_node', data: { node: { name: 'users-8-19', id: 33, silent: false }, messages: [
       ...(batch || [{ author: 19, id: chatMessage, html: '<div class="chat-msg-text">!order</div>' }]),
       { author: 8, id: chatMessage, html: '<div class="chat-msg-text">my own reply</div>' },
-      ...(state === 'closed' ? [{ author: 0, id: 12, html: '<a href="/users/19/">Покупатель</a> подтвердил заказ <a href="/orders/HAG0022/">#HAG0022</a>' }] : [])
+      ...(buyerConfirmed ? [{ author: 0, id: 12, html: '<a href="/users/19/">Покупатель</a> подтвердил заказ <a href="/orders/HAG0022/">#HAG0022</a>' }] : [])
     ] } }] });
   });
   row.cursor = (await pollFunPayAccount(row, Date.now() + 6000)).cursor;
@@ -328,8 +339,12 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
   assert.equal(sent.length, 2);
   state = 'closed';
   row.cursor = (await pollFunPayAccount(row, Date.now() + 6000)).cursor;
-  assert.match(sent[2], /Оставьте отзыв.*HAG0022/);
-  assert.deepEqual(reviews, ['Спасибо!']);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(reviews, ['Спасибо за отзыв о «Шаблон заметок»!']);
+  buyerConfirmed = true;
+  row.cursor = (await pollFunPayAccount(row, Date.now()+6000)).cursor;
+  assert.equal(sent[2], 'Спасибо за подтверждение «Шаблон заметок»! Оставьте отзыв на заказ https://funpay.com/orders/HAG0022/');
+  assert.equal(reviews.length, 1);
   row.rules.first = 'Добро пожаловать';
   row.rules['!цена'] = '100 рублей';
   row.cursor.chats = {};

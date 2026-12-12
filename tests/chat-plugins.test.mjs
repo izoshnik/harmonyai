@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePluginPlan } from '../lib/chat-plugins.js';
 
+test('FunPay previews the canonical product and order variables before saving', () => {
+  const action = 'funpay.automation.rule';
+  const { steps } = normalizePluginPlan({ steps: [{action, args:{rule:'confirmed',reply:'Спасибо! *Название товара из описания* — *ссылка'}}] }, ['funpay']);
+  assert.equal(steps[0].args.reply, 'Спасибо! $product — $order');
+});
+
 test('chat plan keeps operation order and accepts only selected, structured tools', () => {
   const plan = normalizePluginPlan({ steps: [
     { action: 'gmail.list', args: { query: 'is:unread', token: 'ignored' } },
