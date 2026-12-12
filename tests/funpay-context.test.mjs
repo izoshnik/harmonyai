@@ -47,6 +47,14 @@ function browser(history, publishError, plan, approve = true, readiness) {
   return { route: window.HmChatPlugins.route, requests, actions, results, writes, notices, window };
 }
 
+test('FunPay rules follow the active chat and allow five rating-specific replies', async () => {
+  const steps = [1,2,3,4,5].map(n => ({action:'funpay.automation.rule',args:{rule:'review'+n,reply:'Спасибо за '+n}}));
+  const app = browser([user('@FunPay Покажи команды'),bot('!help', {outcome:'open'})], null, {steps}, true,
+    async () => ({available:true,localSeller:'8',enabled:true,ready:true}));
+  assert.equal(await app.route('Настрой автоответы на отзывы'), true);
+  assert.deepEqual(structuredClone(app.writes),steps.map(step=>step.args));
+});
+
 test('waiting for automation resumes the same plan once on a matching settings event', async () => {
   let enabled = false;
   const readiness = async () => ({ available: true, localSeller: '8', enabled, ready: enabled });

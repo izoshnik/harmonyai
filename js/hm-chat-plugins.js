@@ -5,7 +5,7 @@
   const secret = /\b(?:gh[pousr]_[\w]{16,}|github_pat_[\w]{20,}|ya29\.[\w.-]{12,}|\d{6,16}:[\w-]{25,100}|golden_key\s*[:=]\s*[\w.%+~-]{8,})\b/i;
   const write = new Set(['gmail.send', 'gmail.trash', 'github.branch', 'github.commit', 'github.pull', 'telegram.send', 'telegram.edit',
     'funpay.publish', 'funpay.edit', 'funpay.delete', 'funpay.stock', 'funpay.automation.rule', 'funpay.automation.online']);
-  const supported = new Set([...write, 'github.search', 'github.repo', 'github.file', 'gmail.list', 'gmail.read', 'telegram.dialogs', 'telegram.messages', 'funpay.automation.status']);
+  const supported = new Set([...write, 'github.search', 'github.repo', 'github.file', 'gmail.list', 'gmail.read', 'telegram.dialogs', 'telegram.messages', 'funpay.automation.status', 'funpay.automation.rules']);
   const progress = {
     'gmail.list': ['Ищу письма в Gmail…', 'Проверяю папку и фильтры…', 'Собираю список писем…'],
     'gmail.read': ['Открываю письмо…', 'Читаю письмо Gmail…', 'Распознаю текст и заголовки…'],
@@ -26,6 +26,7 @@
     'funpay.delete': ['Проверяю предложение FunPay…', 'Удаляю предложение…', 'Жду подтверждения удаления…'],
     'funpay.stock': ['Проверяю настройки автовыдачи…', 'Пополняю запас товара…', 'Жду подтверждения остатка…'],
     'funpay.automation.rule': ['Настраиваю автоматизацию FunPay…', 'Сохраняю правило…'],
+    'funpay.automation.rules': ['Читаю команды и автоответы FunPay…'],
     'funpay.automation.online': ['Сохраняю режим онлайна FunPay…'],
     'funpay.automation.status': ['Проверяю фоновое подключение FunPay…']
   };
@@ -223,6 +224,13 @@
     return result();
   }
 
+  function ruleTitle(name) {
+    const labels = { first: 'Первое сообщение', message: 'Входящие сообщения', unknown: 'Неизвестная команда',
+      paid: 'После оплаты', confirmed: 'После подтверждения', refunded: 'После возврата', review: 'Публичный ответ на отзывы без отдельного правила' };
+    if (/^review[1-5]$/.test(name)) return 'Публичный ответ на отзыв · ' + name.slice(-1) + ' ★';
+    return Object.hasOwn(labels, name) ? labels[name] : 'Команда ' + safe(name, 30);
+  }
+
   async function funpayStep(job, access, action, args, view) {
     const addStock = action === 'funpay.stock';
     const publish = action === 'funpay.publish';
@@ -263,12 +271,17 @@
         args.price && 'Цена · ' + args.price, args.amount && 'Количество · ' + args.amount,
         args.stock && 'Автовыдача · ' + (args.reuseStock ? 'один материал для всех' :
           new Set(args.stock.split(/\r?\n/).map(x => x.trim()).filter(Boolean)).size + ' поз.'),
-        args.rule && args.rule + ' · ' + (args.remove ? 'удалить' : args.reply),
+        args.rule && (job.rules || [args]).map(item => ruleTitle(item.rule) + ' · ' + (item.remove ? 'удалить' : item.reply)).join('\n\n'),
         action === 'funpay.automation.online' && (args.enabled ?
           'Сервер будет опрашивать события FunPay даже при закрытом чате.' :
           'Обработка заказов и автовыдача продолжат работать.')
       ].filter(Boolean).join('\n');
-      if (!await confirm(job, view, label, preview, inventory)) return null;
+      if (job.rules && job.approvedSeller) {
+        if (job.approvedSeller !== expectedSeller) throw Error('Профиль FunPay изменился. Подтверди правила заново.');
+      } else {
+        if (!await confirm(job, view, job.rules ? 'Изменить правила FunPay (' + job.rules.length + ')?' : label, preview, inventory)) return null;
+        if (job.rules) job.approvedSeller = expectedSeller;
+      }
       check(job);
       if (inventory) {
         args.stock = parseInventory(inventory.stock);
@@ -280,9 +293,12 @@
     view.cycle(publish && args.stock ? ['Открываю раздел FunPay…', 'Публикую товар с автовыдачей…', 'Проверяю результат FunPay…'] : progress[action]);
     const data = await access.invoke(action, args, expectedSeller);
     check(job);
+    if (action === 'funpay.automation.rules') {
+      return { action, text: data.rules.map(({ rule, reply }) => '**' + ruleTitle(rule) + '**\n\n    ' +
+        reply.replace(/\r?\n/g, '\n    ')).join('\n\n') || 'Нет активных команд и автоответов.' };
+    }
     if (action === 'funpay.automation.rule') {
-      const rules = { message: 'Автоответ на сообщения', confirmed: 'Сообщение после подтверждения', review: 'Публичный ответ на отзыв' };
-      const rule = rules[data.rule] || 'Команда ' + safe(data.rule, 30);
+      const rule = ruleTitle(data.rule);
       return { action, text: rule + (data.removed ? ' · отключено.' : ' · сохранено на сервере.') };
     }
     if (action === 'funpay.automation.online' || action === 'funpay.automation.status') {
@@ -523,12 +539,16 @@
     }
     const context = !plugins.size || plugins.has('funpay') ? funpayContext(history) : null;
     const kind = followUp(task);
-    if (!plugins.size && context && kind) plugins.add('funpay');
+    const ruleRequest = /(?:команд[ауые]|автоответ|первое сообщение|ответ[а-яё]* на отзыв|(?:^|\s)![а-яёa-z0-9_])/iu.test(task);
+    if (!plugins.size && ((context && (kind || ruleRequest)) || (funpayName.test(task) && ruleRequest))) plugins.add('funpay');
     const anchor = context?.requests[0]?.replace(explicit, '$1').trim();
     const title = anchor ? publicationTitle(task) : '';
     const previousTitle = title ? publicationTitle(anchor) : '';
     const sameListing = title && previousTitle ? title === previousTitle : Boolean(kind || task === anchor);
-    const continuation = context && plugins.has('funpay') && sameListing;
+    const ruleFollowUp = context?.outcome === 'open' && /команд|автоответ|ответ[а-яё]* на отзыв|![а-яёa-z0-9_]/iu.test(anchor) &&
+      (ruleRequest || /^(?:а |для |текст|ответ|пусть |замени|на [1-5]|[«"])/iu.test(task));
+    if (!plugins.size && ruleFollowUp) plugins.add('funpay');
+    const continuation = context && plugins.has('funpay') && (sameListing || ruleFollowUp);
     return { task, plugins: [...plugins].filter(id => Object.hasOwn(names, id)), context: continuation ? context : null };
   }
 
@@ -588,6 +608,10 @@
         return true;
       }
       if (plan.steps.length > 6 || plan.steps.some(step => !supported.has(step.action) || !plugins.includes(step.action.split('.')[0]))) throw Error('План вышел за рамки подключённых плагинов.');
+      if (plan.steps.length > 1 && plan.steps.every(step => step.action === 'funpay.automation.rule')) {
+        job.rules = plan.steps.map(step => step.args);
+      }
+      if (plan.steps.some(step => step.args.reply && secret.test(step.args.reply))) throw Error('Ответ содержит похожий на токен текст.');
       for (const step of plan.steps) {
         const entry = await execute(job, step, entries, view);
         if (!entry) {
@@ -601,7 +625,7 @@
       const last = entries.at(-1);
       const evidence = entries.map(e => e.text).join('\n\n');
       const useModel = !entries.some(e => write.has(e.action)) && !['gmail.list', 'telegram.messages', 'telegram.dialogs', 'github.file'].includes(last.action);
-      if (isFunPay && entries.some(e => ['funpay.automation.online', 'funpay.automation.status'].includes(e.action))) {
+      if (isFunPay && entries.some(e => ['funpay.automation.online', 'funpay.automation.status', 'funpay.automation.rules'].includes(e.action))) {
         finish(evidence, entries.findLast(e => e.link), true);
       } else if (isFunPay) {
         await answerFunPay(evidence, entries.findLast(e => e.link));
