@@ -20,6 +20,7 @@ import { capturePage, screenshotTarget } from '../lib/chat-browser.js';
 import { CHAT_PAUSE_REPLY, moderateMessage, prefilter, shouldPauseChat } from '../lib/moderation.js';
 import { notifyAccountBlocked } from '../lib/mailer.js';
 import { attachChatJob, readChatJob, deleteChatJob, isJobId } from '../lib/chat-jobs.js';
+import { chatQueue } from '../lib/generation-queue.js';
 
 // Adan (free) отвечает на claude-haiku-4-5, Dynatos (pro) — на gpt-5.6-luna (см. lib/models.js).
 // Режим low/max НЕ меняют модель, они меняют только таймаут/глубину (см. selectRoute/handler).
@@ -2477,7 +2478,7 @@ export default async function handler(req, res) {
     const u = await requireUser(req, res); if (!u) return;
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'DELETE') { await deleteChatJob(jobId, u.id); return res.status(200).json({ ok: true }); }
-    const job = await readChatJob(jobId, u.id).catch(() => ({ status: 'missing' }));
+    const job = await readChatJob(jobId, u.id).catch(() => ({ status: 'retry' }));
     return res.status(200).json(job);
   }
 
@@ -2495,6 +2496,7 @@ export default async function handler(req, res) {
   }
 
   const reqStart = Date.now();
+  let release;
   let errUserId = null, errQuery = '', errAllowText = true;
   try {
     let { messages, model, userId, think = false, effort = 'low', effortVersion, ultraCode = false, stream = false, trainingMode = false, webSearch = 'auto' } = req.body || {};
@@ -2513,7 +2515,7 @@ export default async function handler(req, res) {
     userId=authedUser.id;
     errUserId = userId;
     // Ответ сохраняется по ходу генерации — его можно дочитать, вернувшись во вкладку.
-    if (stream && req.body?.jobId) attachChatJob(req, res, { jobId: req.body.jobId, userId });
+    if (stream && req.body?.jobId && !req.body.temporary) attachChatJob(req, res, { jobId: req.body.jobId, userId });
 
     const guardReason = conversationGuardReason(messages);
     if (guardReason) {
@@ -2608,6 +2610,10 @@ export default async function handler(req, res) {
        документ, задание или ноты — отвечает сильная текстовая модель по
        расшифровке, а музыкальное ядро заранее решает пункты задания. */
     let imageReading = null;
+    if (allowance.ok) {
+      release = await chatQueue.acquire(isProRole(profile));
+      if (!release) return res.status(503).json({ error: { message: 'Очередь генерации переполнена. Повторите запрос через минуту.' } });
+    }
     if (allowance.ok && lastUserHasImage(messages)) {
       try {
         imageReading = await readChatImages(messages, { pro: isProRole(profile), userText: query });
@@ -2974,7 +2980,7 @@ export default async function handler(req, res) {
       // чем ответ, который не приходит вовсе (Vercel обрывает функцию на 300 с).
       const chainDeadline = Date.now() + 150000;
       const pickHedge = (mi) => {
-        if (hasImage) return null;
+        if (hasImage || (chatQueue.busy && !isProRole(profile))) return null;
         const rest = route.models.slice(mi + 1).filter((m) => !triedModels.has(m) && !isModelExhausted(m));
         return rest.find((m) => !/:free$/i.test(m)) || rest[0] || null;
       };
@@ -3089,6 +3095,9 @@ export default async function handler(req, res) {
       return;
     }
     return res.status(500).json({ error: { message: text, status: 500, code } });
+  } finally {
+    release?.();
+    await res.__hmJob?.finished;
   }
 }
 
