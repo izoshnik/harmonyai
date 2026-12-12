@@ -301,18 +301,23 @@
     }
     if (action === 'funpay.automation.rule') {
       const rule = ruleTitle(data.rule);
-      return { action, text: rule + (data.removed ? ' · отключено.' : ' · сохранено на сервере.') };
+      return { action, text: [rule + (data.removed ? ' · отключено.' : ' · правило сохранено.'),
+        !data.removed && !data.ready && 'Нет свежей успешной проверки сервера. Отправка не подтверждена.',
+        data.issue, data.chatIssue, data.heartbeatIssue].filter(Boolean).join('\n') };
     }
     if (action === 'funpay.automation.online' || action === 'funpay.automation.status') {
       const detail = !data.available ? 'Серверная автоматизация ещё не настроена.' : !data.enabled ? 'Серверное подключение FunPay выключено.' :
         data.ready ? 'Серверное подключение FunPay работает.' : 'Ожидается успешная фоновая проверка FunPay.';
-      const pending = data.pending?.map(item => safe(item.event, 60) + ' · ' + (item.state === 'waiting' ? 'нет позиций в запасе' : 'проверь результат на FunPay'));
+      const pending = data.pending?.map(item => safe(item.event, 60) + ' · ' + (item.state === 'waiting' ? 'нет позиций в запасе' : 'проверь результат на FunPay ' + (item.reason || '')));
       const presence = data.visibleOnline === true ? 'Публичный профиль онлайн.' :
         data.visibleOnline === false ? 'Публичный профиль офлайн.' : 'Статус профиля не подтверждён.';
       const mode = data.online ? '**Серверный онлайн включён.** ' + presence : '**Серверный онлайн выключен.**';
-      return { action, text: [data.enabled && mode, data.lastHeartbeat &&
+      return { action, text: [data.enabled && mode, data.lastPoll &&
+        'Последняя проверка продаж — ' + new Date(data.lastPoll).toLocaleString() + '.', data.lastHeartbeat &&
         'Последний успешный опрос событий — ' + new Date(data.lastHeartbeat).toLocaleString() + '.',
         detail, data.issue, data.chatIssue, data.heartbeatIssue, data.rules?.length && 'Включены правила: ' + data.rules.join(', '),
+        data.sent?.length && 'Последние отправки по заказам:\n' + data.sent.map(item =>
+          safe(item.event, 60) + ' · ' + new Date(item.at).toLocaleString()).join('\n'),
         pending?.length && 'Требуют проверки:\n' + pending.join('\n')].filter(Boolean).join('\n') };
     }
     const offer = /^[1-9]\d{0,11}$/.test(data?.offer || '') ? data.offer : '';
@@ -627,7 +632,7 @@
       const last = entries.at(-1);
       const evidence = entries.map(e => e.text).join('\n\n');
       const useModel = !entries.some(e => write.has(e.action)) && !['gmail.list', 'telegram.messages', 'telegram.dialogs', 'github.file'].includes(last.action);
-      if (isFunPay && entries.some(e => ['funpay.automation.online', 'funpay.automation.status', 'funpay.automation.rules'].includes(e.action))) {
+      if (isFunPay && entries.some(e => e.action.startsWith('funpay.automation.'))) {
         finish(evidence, entries.findLast(e => e.link), true);
       } else if (isFunPay) {
         await answerFunPay(evidence, entries.findLast(e => e.link));
