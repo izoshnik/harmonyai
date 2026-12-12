@@ -10,6 +10,7 @@ import { publicPresence } from '../lib/funpay-events.js';
 test('cron → session → sales → runner → reviews → second cron, including partial failure', async t => {
   const nativeFetch = globalThis.fetch;
   const events = new Map(), reviews = [], sent = [], failures = [];
+  const pending = new Set(['PAID0001']);
   let sales = ['OLD00001'], offline = false, rejectReview = false, lease, row, serial = 0;
   const sessionHeaders = () => ({'Set-Cookie':'PHPSESSID=fp_test.' + serial + '; Path=/; HttpOnly'});
   const server = createServer(async (req,res) => {
@@ -47,13 +48,15 @@ test('cron → session → sales → runner → reviews → second cron, includi
       }
       assert.ok(req.headers.cookie.includes('PHPSESSID=fp_test.'+serial));
       if (path === '/orders/trade') return res.end('<h1 class="page-header">Мои продажи</h1>' +
-        sales.map(id=>'<a class="tc-item" href="/orders/'+id+'/"></a>').join(''));
+        sales.map(id=>'<a class="tc-item" href="/orders/'+id+'/">' +
+          (id==='HTML0001'?'<div class="order-desc"><div>Мой &amp; ваш курс</div><div class="text-muted">Категория</div></div>':'')+'</a>').join(''));
       if (path === '/api/orders/get') {
         const data = {};
         for (const id of JSON.parse(raw).order_uids) data[id] = {
-          order_uid:id,seller:{user_id:8},buyer:{user_id:19},chat:{node_name:'users-8-19'},status:'closed',
-          type_data:{fields:{summary:{value:'Книга'}}},
-          review:{rating:id==='NEW00002'?4:5,hidden:0,reply:reviews.find(r=>r.id===id)?.reply || ''}
+          order_uid:id,seller:{user_id:8},buyer:{user_id:19},chat:{node_name:'users-8-19'},status:pending.has(id)?'paid':'closed',
+          type_data:{fields:{summary:{value:/^(HTML|NONE)/.test(id)?{}:{en:'Book',ru:'Книга [HA-AABBCC112233]'}},
+            payment_msg:{value:'private delivery data'}}},
+          review:pending.has(id)?null:{rating:id==='NEW00002'?4:5,hidden:0,reply:reviews.find(r=>r.id===id)?.reply || ''}
         };
         return json({status:'SUCCESS',data});
       }
@@ -123,6 +126,32 @@ test('cron → session → sales → runner → reviews → second cron, includi
   assert.equal(events.get('review:NEW00003'),'check');
   assert.equal(events.get('confirmed:NEW00003'),'sent');
   assert.equal(sent.length,3);
+
+  // Upgrade from 0.8.129 with pending checks, old reviews and an outdated sales head.
+  rejectReview=false;
+  row.cursor={orders:{OLD00001:{state:'paid',review:false,checks:3}},chats:{},latest:0,salesHead:'OLD00001'};
+  sales=['PAID0001','BEFORE01','OLD00001'];
+  row.rules.confirmed='Спасибо за покупку «$product»! $order';
+  const count=events.size;
+  await tick();
+  await tick();
+  assert.equal(events.size,count);
+  const since = row.cursor.repliesSince;
+  pending.clear();
+  await tick();
+  assert.equal(sent.at(-1),'Спасибо за покупку «Книга»! https://funpay.com/orders/PAID0001/');
+  assert.equal(reviews.at(-1).id,'PAID0001');
+  sales.unshift('NONE0001','HTML0001');
+  await tick();
+  assert.match(row.issue,/нет названия/);
+  assert.equal(reviews.at(-1).reply,'Спасибо за покупку Мой & ваш курс');
+  assert.equal(events.has('review:NONE0001'),false);
+  assert.equal(events.has('confirmed:NONE0001'),false);
+  assert.equal(events.size,count+4);
+  await tick();
+  assert.equal(row.cursor.repliesSince,since);
+  assert.equal(events.size,count+4);
+  assert.ok(!JSON.stringify([reviews,sent]).includes('private delivery data'));
 });
 
 test('optional public presence check without seller cookies', {skip:!process.env.FUNPAY_PUBLIC_TEST_ID}, async()=>{
