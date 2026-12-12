@@ -30,6 +30,7 @@ test('Russian commands, first contact, unknown command and buyer-specific order 
 });
 
 const owner = 'bb29ede0-8c36-4c4b-8cad-efbedca35d58';
+const session = () => Response.json({status:'SUCCESS', data:{user_id:8, session:{csrf_token:'csrf'}}});
 
 test('one seller has a single automation owner even with two verified sessions and a concurrent enable', async t => {
   for (const [k,v] of Object.entries({ FUNPAY_AUTOMATION_KEY:'3'.repeat(64), FUNPAY_WORKER_SECRET:'4'.repeat(64),
@@ -130,6 +131,7 @@ test('server online is opt-in, scoped to the owner, and does not disable order p
       if (options.method === 'PATCH') Object.assign(row, JSON.parse(options.body));
       return Response.json([row]);
     }
+    if (url.pathname === '/api/account/get') return session();
     if (url.pathname === '/runner/') {
       beats++;
       const objects = JSON.parse(options.body.get('objects'));
@@ -230,7 +232,7 @@ test('the worker verifies the chat page, follows its canonical redirect and repo
       return new Response(null, { status: 204 });
     }
     assert.equal(url.origin, 'https://funpay.com');
-    if (url.pathname === '/') return new Response(seller);
+    if (url.pathname === '/api/account/get') return session();
     if (url.pathname === '/orders/trade') return new Response('<h1 class="page-header"><span>Мои продажи</span></h1>');
     if (url.pathname === '/chat/') {
       if (chatPage === 'forbidden') return new Response('Запрещено', { status: 403 });
@@ -260,7 +262,7 @@ test('the worker verifies the chat page, follows its canonical redirect and repo
   assert.deepEqual(res.body, { checked: 1, ok: true });
   assert.ok(Number.isFinite(Date.parse(saved.last_poll)));
   assert.equal(saved.issue, null);
-  assert.deepEqual(saved.cursor, { chats: {}, orders: {}, latest: 0 });
+  assert.deepEqual(saved.cursor, { chats: {}, orders: {}, latest: 0, salesHead:null });
 });
 
 test('worker delivers once, handles incoming commands, and sends confirmation and review replies from verified events', async t => {
@@ -302,7 +304,7 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
     }
     assert.equal(url.origin, 'https://funpay.com');
     assert.equal(options.headers.Cookie, 'golden_key=' + token);
-    if (url.pathname === '/') return new Response('<body data-app-data="{&quot;userId&quot;:8,&quot;csrf-token&quot;:&quot;csrf&quot;}">');
+    if (url.pathname === '/api/account/get') return session();
     if (url.pathname === '/chat/') return new Response('<title>Чат / FunPay</title>' +
       '<body data-app-data="{&quot;userId&quot;:8,&quot;csrf-token&quot;:&quot;page-csrf&quot;}">' +
       '<div class="contact-list"><a class="contact-item" data-id="33" data-node-msg="' + chatMessage + '"></a></div>');
@@ -312,6 +314,7 @@ test('worker delivers once, handles incoming commands, and sends confirmation an
     } });
     if (url.pathname === '/orders/review') {
       reviews.push(options.body.get('text'));
+      review.reply = reviews.at(-1);
       assert.equal(options.body.get('orderId'), 'HAG0022');
       return Response.json({ content: 'saved' });
     }
