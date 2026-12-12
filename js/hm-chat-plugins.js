@@ -315,6 +315,7 @@
       return { action, text: [data.enabled && mode, data.lastPoll &&
         'Последняя проверка продаж — ' + new Date(data.lastPoll).toLocaleString() + '.', data.lastHeartbeat &&
         'Последний успешный опрос событий — ' + new Date(data.lastHeartbeat).toLocaleString() + '.',
+        data.repliesSince && 'Отслеживаю новые подтверждения и отзывы с ' + new Date(data.repliesSince).toLocaleString() + '.',
         detail, data.issue, data.chatIssue, data.heartbeatIssue, data.rules?.length && 'Включены правила: ' + data.rules.join(', '),
         data.sent?.length && 'Последние отправки по заказам:\n' + data.sent.map(item =>
           safe(item.event, 60) + ' · ' + new Date(item.at).toLocaleString()).join('\n'),

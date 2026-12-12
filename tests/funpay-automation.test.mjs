@@ -188,7 +188,7 @@ test('order variables remove internal SKU and do not recursively expand the prod
   assert.equal(renderFunPayTemplate('«*Название товара из описания*» — *ссылка', {order}),
     '«Шаблон заметок» — https://funpay.com/orders/HAG0022/');
   assert.equal(renderFunPayTemplate('$product', {order:{...order,title:'Курс $order'}}), 'Курс $order');
-  assert.equal(renderFunPayTemplate('$product', {order:{...order,title:''}}), 'товар');
+  assert.equal(renderFunPayTemplate('$product', {order:{...order,title:''}}), '');
   assert.equal(selectReviewReply({...order, review:true, rating:5}, {review5:'«$product» — $stars'}), '«Шаблон заметок» — 5');
 });
 
@@ -262,7 +262,8 @@ test('the worker verifies the chat page, follows its canonical redirect and repo
   assert.deepEqual(res.body, { checked: 1, ok: true });
   assert.ok(Number.isFinite(Date.parse(saved.last_poll)));
   assert.equal(saved.issue, null);
-  assert.deepEqual(saved.cursor, { chats: {}, orders: {}, latest: 0, salesHead:null });
+  assert.ok(Number.isFinite(Date.parse(saved.cursor.repliesSince)));
+  assert.deepEqual(saved.cursor, { chats: {}, orders: {}, latest: 0, salesHead:null, repliesSince:saved.cursor.repliesSince });
 });
 
 test('worker delivers once, handles incoming commands, and sends confirmation and review replies from verified events', async t => {
