@@ -84,6 +84,20 @@ test('one seller has a single automation owner even with two verified sessions a
   assert.equal(linked.shared,true);
   const save = args => manageAutomation('funpay.automation.rule', member, {shared:true, token, ...args});
   const list = async () => (await manageAutomation('funpay.automation.rules', member, {shared:true, token})).rules;
+  Object.assign(row, { cursor:{}, last_poll:new Date().toISOString(), keep_online:true,
+    chat_issue:'Фоновая проверка не смогла прочитать чаты FunPay. (HTTP 400)',
+    heartbeat_issue:'Опрос счётчиков вернул HTTP 400.' });
+  const confirmation = await save({rule:'confirmed',reply:'Спасибо! $order'});
+  assert.equal(confirmation.ready, true);
+  assert.doesNotMatch(JSON.stringify(confirmation), /400/);
+  const status = await manageAutomation('funpay.automation.status', member, {shared:true,token,readinessOnly:true});
+  assert.equal(status.heartbeatIssue, row.heartbeat_issue);
+  assert.equal(status.chatIssue, row.chat_issue);
+  assert.equal((await save({rule:'!цена',reply:'100'})).chatIssue, row.chat_issue);
+  row.chat_issue = 'Не удалось прочитать подтверждение заказа TEST0001 (HTTP 400).';
+  assert.equal((await save({rule:'confirmed',reply:'Спасибо! $order'})).issue, row.chat_issue);
+  assert.doesNotMatch(JSON.stringify(await save({rule:'confirmed',remove:true})), /400/);
+  Object.assign(row, { keep_online:false, chat_issue:null, heartbeat_issue:null });
   await save({rule:'!ЦЕНА',reply:'100'});
   await save({rule:'!цена',reply:'200'});
   await save({rule:'review5',reply:'Спасибо за $stars!'});

@@ -301,9 +301,16 @@
     }
     if (action === 'funpay.automation.rule') {
       const rule = ruleTitle(data.rule);
-      return { action, text: [rule + (data.removed ? ' · отключено.' : ' · правило сохранено.'),
-        !data.removed && !data.ready && 'Нет свежей успешной проверки сервера. Отправка не подтверждена.',
-        data.issue, data.chatIssue, data.heartbeatIssue].filter(Boolean).join('\n') };
+      const receipt = rule + (data.removed ? ' · отключено.' : ' · правило сохранено.');
+      if (data.removed) return { action, text: receipt };
+      const inbox = data.rule?.startsWith('!') || ['first', 'message', 'unknown'].includes(data.rule);
+      const warning = data.issue || (!data.ready && 'Нет свежей успешной проверки сервера. Отправка не подтверждена.') ||
+        (inbox && data.chatIssue && 'FunPay не вернул входящие сообщения. Автоответ может задержаться.');
+      if (!warning) return { action, text: receipt };
+      job.ruleWarnings ||= new Set();
+      if (job.ruleWarnings.has(warning)) return { action, text: receipt };
+      job.ruleWarnings.add(warning);
+      return { action, text: receipt + '\n' + warning };
     }
     if (action === 'funpay.automation.online' || action === 'funpay.automation.status') {
       const detail = !data.available ? 'Серверная автоматизация ещё не настроена.' : !data.enabled ? 'Серверное подключение FunPay выключено.' :

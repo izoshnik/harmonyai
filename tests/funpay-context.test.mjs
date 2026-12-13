@@ -9,7 +9,7 @@ const user = content => ({ role: 'user', content });
 const bot = (content, funpayReply) => ({ role: 'assistant', content, funpayReply });
 const offerLink = 'https://funpay.com/lots/offer?id=481681';
 
-function browser(history, publishError, plan, approve = true, readiness) {
+function browser(history, publishError, plan, approve = true, readiness, automation) {
   const requests = [];
   const actions = [];
   const results = [];
@@ -19,6 +19,7 @@ function browser(history, publishError, plan, approve = true, readiness) {
     writes.push(args);
     actions.push(action);
     if (publishError) throw publishError;
+    if (automation) return { ...automation, rule: args.rule, removed: !!args.remove };
     return { offer: '481681', node: '3400', added: 1 };
   } }) } });
   vm.runInNewContext(script, {
@@ -46,6 +47,28 @@ function browser(history, publishError, plan, approve = true, readiness) {
   });
   return { route: window.HmChatPlugins.route, requests, actions, results, writes, notices, window };
 }
+
+test('FunPay rule receipts stay separate from the last inbox and presence errors, even with an older server', async () => {
+  const state = { available:true, localSeller:'8', enabled:true, ready:true, online:true,
+    chatIssue:'Фоновая проверка не смогла прочитать чаты FunPay. (HTTP 400)',
+    heartbeatIssue:'Опрос счётчиков вернул HTTP 400.' };
+  const rule = name => ({action:'funpay.automation.rule', args:{rule:name,reply:'Спасибо!'}});
+  const ask = async (steps, overrides = {}) => {
+    const app = browser([], null, {steps}, true, async () => state, {...state,...overrides});
+    assert.equal(await app.route('@FunPay Настрой автоматизацию'), true);
+    assert.equal(app.actions.length, steps.length);
+    return app.results.at(-1).content;
+  };
+  assert.equal(await ask([rule('confirmed')]), 'Личное сообщение после подтверждения покупателем · правило сохранено.');
+  const commands = await ask([rule('first'), rule('!цена')]);
+  assert.equal(commands.match(/входящие сообщения/g)?.length, 1);
+  assert.doesNotMatch(commands, /400/);
+  assert.match(await ask([rule('review5')], {ready:false}), /Нет свежей/);
+  assert.match(await ask([rule('confirmed')], {ready:false,issue:'Ошибка продаж'}), /Ошибка продаж/);
+  assert.equal(await ask([{action:'funpay.automation.rule',args:{rule:'first',remove:true}}], {ready:false}), 'Первое сообщение · отключено.');
+  const status = await ask([{action:'funpay.automation.status',args:{}}]);
+  assert.ok(status.includes(state.chatIssue) && status.includes(state.heartbeatIssue));
+});
 
 test('FunPay rules follow the active chat and allow five rating-specific replies', async () => {
   const steps = [1,2,3,4,5].map(n => ({action:'funpay.automation.rule',args:{rule:'review'+n,reply:'Спасибо за '+n}}));
