@@ -275,7 +275,7 @@
         args.rule && (job.rules || [args]).some(item => !item.remove && /\$(product|order|stars)\b/.test(item.reply)) &&
           'Подстановки при отправке\n$product — название товара из краткого описания\n$order — ссылка на заказ в личном сообщении\n$stars — оценка в отзыве',
         action === 'funpay.automation.online' && (args.enabled ?
-          'Сервер будет опрашивать события FunPay даже при закрытом чате.' :
+          'HarmonyAI будет поддерживать сессию продавца на сервере, даже если закрыть сайт и выключить компьютер.' :
           'Обработка заказов и автовыдача продолжат работать.')
       ].filter(Boolean).join('\n');
       if (job.rules && job.approvedSeller) {
@@ -311,10 +311,15 @@
       const pending = data.pending?.map(item => safe(item.event, 60) + ' · ' + (item.state === 'waiting' ? 'нет позиций в запасе' : 'проверь результат на FunPay ' + (item.reason || '')));
       const presence = data.visibleOnline === true ? 'Публичный профиль онлайн.' :
         data.visibleOnline === false ? 'Публичный профиль офлайн.' : 'Статус профиля не подтверждён.';
-      const mode = data.online ? '**Серверный онлайн включён.** ' + presence : '**Серверный онлайн выключен.**';
+      const mode = data.online ? (data.heartbeatIssue ? '**Режим включён с предупреждением.** ' : '**Серверный онлайн включён.** ') + presence : '**Серверный онлайн выключен.**';
+      const interval = data.online && (data.presenceSchedule === 'dedicated' ?
+        'Отдельное расписание онлайна — каждые 30 секунд.' : 'Онлайн пока зависит от проверки продаж. Для отдельного расписания нужна миграция от 13 декабря.');
+      if (action === 'funpay.automation.online') return { action, text: [mode, interval, data.heartbeatIssue,
+        data.lastHeartbeat && 'Последнее обновление сессии — ' + new Date(data.lastHeartbeat).toLocaleString() + '.'
+      ].filter(Boolean).join('\n\n') };
       return { action, text: [data.enabled && mode, data.lastPoll &&
         'Последняя проверка продаж — ' + new Date(data.lastPoll).toLocaleString() + '.', data.lastHeartbeat &&
-        'Последний успешный опрос событий — ' + new Date(data.lastHeartbeat).toLocaleString() + '.',
+        'Последнее обновление сессии — ' + new Date(data.lastHeartbeat).toLocaleString() + '.', interval,
         data.repliesSince && 'Отслеживаю новые подтверждения и отзывы с ' + new Date(data.repliesSince).toLocaleString() + '.',
         detail, data.issue, data.chatIssue, data.heartbeatIssue, data.rules?.length && 'Включены правила: ' + data.rules.join(', '),
         data.sent?.length && 'Последние отправки по заказам:\n' + data.sent.map(item =>

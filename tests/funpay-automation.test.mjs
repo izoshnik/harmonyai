@@ -41,11 +41,19 @@ test('one seller has a single automation owner even with two verified sessions a
   }
   const member = 'secondary-user';
   const row = { owner, seller_id:'8', credential:sealFunPay(owner, 'primary-token'), keep_online:false };
-  let race = false, writes = 0;
+  let race = false, writes = 0, primaryPings = 0;
   const token = 'secondary-token';
   t.mock.method(globalThis, 'fetch', async (address, options) => {
     const url = new URL(address);
     if (url.hostname === 'funpay.com') {
+      if (url.pathname === '/users/8/') return new Response('<span class="media-user-status">Онлайн</span>');
+      if (options.headers.Cookie.includes('primary-token')) {
+        if (url.pathname === '/runner/') {
+          primaryPings++;
+          return Response.json({objects:[{type:'chat_counter',id:8,data:{counter:0}}]});
+        }
+        return new Response(`<body data-app-data='{"userId":8,"csrf-token":"csrf"}'>`);
+      }
       const seller = options.headers.Cookie.includes(token) ? 8 : 9;
       return new Response(`<body data-app-data='{"userId":${seller},"csrf-token":"csrf"}'>`);
     }
@@ -92,10 +100,13 @@ test('one seller has a single automation owner even with two verified sessions a
     { shared:true, owner, seller_id:'8', token:key, enabled:true });
   await assert.rejects(toggle('wrong-token'), { status:409 });
   assert.equal(writes,0);
-  await toggle(token);
+  const activation = await toggle(token);
+  assert.equal(activation.visibleOnline,true);
+  assert.ok(activation.lastHeartbeat);
+  assert.equal(primaryPings,1);
   assert.equal(row.keep_online,true);
   await manageAutomation('funpay.automation.disable', member, {shared:true});
-  assert.equal(writes,1);
+  assert.equal(writes,2); // opt-in and its first recorded heartbeat
   assert.equal(openFunPay(owner,row.credential),'primary-token');
 });
 
@@ -135,7 +146,7 @@ test('server online is opt-in, scoped to the owner, and does not disable order p
     if (url.pathname === '/runner/') {
       beats++;
       const objects = JSON.parse(options.body.get('objects'));
-      assert.deepEqual(objects.map(o => o.type), ['orders_counters', 'chat_bookmarks']);
+      assert.deepEqual(objects.map(o => o.type), ['orders_counters', beats===1 ? 'chat_counter' : 'chat_bookmarks']);
       assert.equal(objects[0].id, 8);
       assert.equal(options.body.get('request'), 'false');
       return Response.json({ objects: [{ type: 'orders_counters', id: 8, data: beats === 1 ? {} : false }] });
@@ -152,13 +163,15 @@ test('server online is opt-in, scoped to the owner, and does not disable order p
   await poll();
   assert.equal(beats, 0);
   assert.equal((await toggle(true)).online, true);
+  assert.equal(beats,1);
+  assert.ok(row.last_heartbeat);
   await poll();
   assert.ok(row.last_heartbeat);
   await poll();
   assert.match(row.heartbeat_issue, /не подтвердил/);
   assert.equal((await toggle(false)).online, false);
   await poll();
-  assert.equal(beats, 2);
+  assert.equal(beats, 3);
   assert.equal(sales, 4);
   assert.equal(row.last_heartbeat, null);
 });

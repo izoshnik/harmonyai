@@ -290,7 +290,7 @@
       if (state.enabled) {
         const visible = state.visibleOnline === true ? 'Профиль онлайн.' :
           state.visibleOnline === false ? 'Профиль офлайн.' : 'Статус профиля не подтверждён.';
-        const last = state.lastHeartbeat ? ' Последняя проверка событий — ' + new Date(state.lastHeartbeat).toLocaleString() + '.' : '';
+        const last = state.lastHeartbeat ? ' Последнее обновление сессии — ' + new Date(state.lastHeartbeat).toLocaleString() + '.' : '';
         automation.append(node('p', 'stp-row-desc', state.online ?
           'Серверный онлайн включён. ' + visible + last : 'Серверный онлайн выключен. В чате напиши «Включи вечный онлайн на FunPay».'));
         for (const warning of [state.heartbeatIssue, state.chatIssue]) {
