@@ -58,6 +58,7 @@ test('presence-only tick isolates sellers, sessions, rejected counters and expir
       assert.equal(options.body.get('request'),'false');
       const objects=JSON.parse(options.body.get('objects'));
       assert.deepEqual(objects.map(x=>x.type),['orders_counters','chat_counter']);
+      for (const object of objects) assert.match(object.tag, /^[a-z0-9]{10}$/);
       assert.ok(objects.every(x=>x.id===Number(id)));
       if(id==='11')return new Response('',{status:429});
       if(id==='9'||id==='12')return new Response('',{status:400});
@@ -109,14 +110,21 @@ test('disabling during a presence check invalidates the lease and rejects its la
 });
 
 test('HTTP 400 on chat page falls back to read-only bookmarks for this seller only',async t=>{
+  let seller = 7;
   t.mock.method(globalThis,'fetch',async(address,options)=>{
     const path=new URL(address).pathname;
     if(path==='/')return page(8);
     if(path==='/chat/')return new Response('',{status:400});
     assert.equal(path,'/runner/');
     assert.equal(options.body.get('request'),'false');
-    return Response.json({objects:[{type:'chat_bookmarks',id:7,data:{html:''}}]});
+    const [feed] = JSON.parse(options.body.get('objects'));
+    assert.equal(feed.type, 'chat_bookmarks');
+    assert.equal(feed.id, 8);
+    assert.match(feed.tag, /^[a-z0-9]{10}$/);
+    return Response.json({objects:[{type:'chat_bookmarks',id:seller,data:{html:'<a class="contact-item" data-id="42" data-node-msg="805"></a>'}}]});
   });
   const client=await eventClient('test-key-8');
   await assert.rejects(client.chats(),{upstreamStatus:400});
+  seller = 8;
+  assert.deepEqual(await client.chats(), [{chat:'42',latest:'805'}]);
 });
